@@ -10304,9 +10304,15 @@ class TestStreamRanking(unittest.TestCase):
         tiny = (b"\x47" + b"\x00" * 187) * 3
         fake = self._per_url(playlist, {"seg0.ts": tiny, "seg1.ts": self.TS, "seg2.ts": self.TS})
         with patch.object(quality.probe, "_fetch", side_effect=fake), \
-                patch.object(quality, "_ffprobe", return_value={"height": 720}) as ffprobe:
-            quality.measure({"m3u8_url": "https://cdn.example/live/index.m3u8"})
-        self.assertEqual(ffprobe.call_args[0][0], self.TS)
+                patch.object(quality, "_picture", return_value=None):
+            seen = []
+
+            def ffprobe(path):
+                seen.append(open(path, "rb").read())
+                return {"height": 720}
+            with patch.object(quality, "_ffprobe", side_effect=ffprobe):
+                quality.measure({"m3u8_url": "https://cdn.example/live/index.m3u8"})
+        self.assertEqual(seen, [self.TS])
 
     def test_unknowns_keep_page_order(self):
         # An unknown with an ffprobe height must not jump an earlier unknown.
@@ -10583,6 +10589,109 @@ class TestStreamRanking(unittest.TestCase):
 # app.eventlists + /api/event-lists + private game links on listing pages
 # --------------------------------------------------------------------------
 from app import eventlists  # noqa: E402
+
+
+class TestChannelPreference(unittest.TestCase):
+    """PVARR_PREFERRED_CHANNELS and the picture check (2026-11-28 field case:
+    a blockier 720p re-encode outranked the clean 648p broadcast feed, same
+    bitrate, and was recorded for most of a game)."""
+
+    def _probe(self, url):
+        return {"ok": True, "segment_ok": True, "m3u8_url": url + "/index.m3u8", "message": "ok"}
+
+    def _measure(self, q):
+        return lambda res, deadline: dict(q[res["m3u8_url"][:-len("/index.m3u8")]])
+
+    def test_preferred_beats_resolution_but_not_a_stream_that_cannot_keep_up(self):
+        links = [f"https://s{i}.example/live" for i in range(3)]
+        labels = {links[0]: "Site A 1080p Network B", links[1]: "Site B 720p Network A HD",
+                  links[2]: "Site C 1080p Network A"}
+        q = {links[0]: {"measured": True, "height": 1080, "fps": 60, "kbps": 6000, "headroom": 4.0},
+             links[1]: {"measured": True, "height": 720, "fps": 60, "kbps": 3000, "headroom": 3.0},
+             links[2]: {"measured": True, "height": 1080, "fps": 60, "kbps": 6000, "headroom": 1.1}}
+        out = aggregator.pick_first_working(links, probe_fn=self._probe, gather=6,
+                                            measure_fn=self._measure(q), labels=labels,
+                                            keywords=["network a"])
+        self.assertEqual([p["url"] for p in out["picked"]], [links[1], links[0], links[2]])
+        self.assertTrue(out["picked"][0]["preferred"])
+        self.assertEqual(out["picked"][0]["label"], labels[links[1]])
+        self.assertIn("preferred channel", {t["url"]: t["note"] for t in out["tried"]}[links[1]])
+        # No keywords: resolution decides, as before.
+        out = aggregator.pick_first_working(links, probe_fn=self._probe, gather=6,
+                                            measure_fn=self._measure(q), labels=labels)
+        self.assertEqual(out["picked"][0]["url"], links[0])
+
+    def test_a_blockier_picture_ranks_below_a_clean_one_of_lower_resolution(self):
+        links = [f"https://s{i}.example/live" for i in range(3)]
+        q = {links[0]: {"measured": True, "height": 720, "fps": 60, "kbps": 1700, "headroom": 20.0,
+                        "block": 1.76},
+             links[1]: {"measured": True, "height": 648, "fps": 60, "kbps": 1700, "headroom": 3.3,
+                        "block": 1.30},
+             # Within the margin of the best: not soft, so resolution decides.
+             links[2]: {"measured": True, "height": 1080, "fps": 60, "kbps": 1700, "headroom": 3.0,
+                        "block": 1.45}}
+        out = aggregator.pick_first_working(links, probe_fn=self._probe, gather=6,
+                                            measure_fn=self._measure(q))
+        self.assertEqual([p["url"] for p in out["picked"]], [links[2], links[1], links[0]])
+        self.assertIn("soft picture", out["picked"][2]["message"])
+
+    def test_labels_come_from_the_row_and_a_preferred_link_past_the_cap_is_kept(self):
+        links = [f"https://s{i}.example/live/{i}" for i in range(aggregator.MAX_LINKS + 5)]
+        rows = "".join(
+            f'<div class="row" data-href="{u}"><span>Site {i}</span> 720p '
+            f'<span title="&lt;b&gt;x&lt;/b&gt;">{"Network A" if i == len(links) - 1 else "Site TV"}</span></div>'
+            for i, u in enumerate(links))
+        labels = aggregator.link_labels(rows, "https://agg.example/event/1", links)
+        self.assertEqual(labels[links[0]], "Site 0 720p Site TV")
+        self.assertNotIn("<", "".join(labels.values()))
+        probed = []
+
+        def probe_fn(url):
+            probed.append(url)
+            return self._probe(url)
+        fetched = {"ok": True, "url": "https://agg.example/event/1", "html": rows, "via": "plain",
+                   "status": 200, "challenged": False, "attempts": [], "message": ""}
+        with patch.object(aggregator, "fetch_page", return_value=fetched), \
+                patch.dict(os.environ, {"PVARR_PREFERRED_CHANNELS": " Network A , ",
+                                        "PVARR_RANK_STREAMS": "0"}):
+            out = aggregator.find_streams("https://agg.example/event/1", probe_fn=probe_fn)
+        self.assertEqual(out["picked"][0]["url"], links[-1])
+        self.assertTrue(out["picked"][0]["preferred"])
+        self.assertEqual(probed[0], links[-1])
+
+    def test_whole_words_only(self):
+        self.assertEqual(quality.preference("Netcasts TV", "", ["netcast"]), 1)
+        self.assertEqual(quality.preference("League TV", "", ["league", "tv"]), 0)
+        self.assertEqual(quality.preference("", "https://x.example/net-a/1", ["net-a"]), 0)
+
+    def test_block_parse_and_a_failed_ffmpeg_give_no_number(self):
+        self.assertEqual(quality._parse_block("frame:0\nlavfi.block=1.5\nlavfi.block=2.5\n"), 2.0)
+        self.assertIsNone(quality._parse_block("lavfi.block=nan\n"))
+        self.assertIsNone(quality._parse_block("garbage"))
+        with patch.object(quality.subprocess, "run",
+                          side_effect=subprocess.TimeoutExpired("ffmpeg", 5)):
+            self.assertIsNone(quality._picture("/nonexistent.ts"))
+
+    def test_a_table_row_labels_its_own_link_and_control_characters_are_dropped(self):
+        links = [f"https://s{i}.example/w/{i}" for i in range(3)]
+        rows = "".join(f'<tr><td>Network {"ABC"[i]}\x1b[31m</td><td><a href="{u}">Watch</a></td></tr>'
+                       for i, u in enumerate(links))
+        labels = aggregator.link_labels(f"<table>{rows}</table>", "https://agg.example/e/1", links)
+        self.assertEqual(labels[links[0]], "Network A[31m Watch")
+        self.assertEqual(labels[links[1]], "Network B[31m Watch")
+
+    def test_a_far_cleaner_outlier_is_not_the_yardstick(self):
+        # A static card before the start reads far cleaner than every live
+        # stream: it must not mark them all soft.
+        card = {"measured": True, "height": 720, "headroom": 5.0, "block": 0.4}
+        live = [{"measured": True, "height": 1080, "headroom": 5.0, "block": b} for b in (1.5, 1.6)]
+        batch = {0: card, 1: live[0], 2: live[1]}
+        quality.mark_soft(batch)
+        self.assertEqual([q["soft"] for q in batch.values()], [False, False, False])
+        # Only one stream checked: nothing to compare with.
+        one = {0: {"measured": True, "height": 720, "headroom": 5.0, "block": 3.0}}
+        quality.mark_soft(one)
+        self.assertFalse(one[0]["soft"])
 
 
 class TestListPages(unittest.TestCase):

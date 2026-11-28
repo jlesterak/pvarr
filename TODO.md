@@ -38,6 +38,37 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   tests (`TestWrongGame`, plus the `/failover` route saving or refusing the mark) and a live run on a dev instance: marked on candidate 1, candidate 2 (a mirror on
   another edge host) was skipped, candidate 3 recorded, and the mark was in the saved session.
 
+## Channel preferences and picture check (2026-11-28)
+- [COMPLETED] Symptom: a scheduled game recorded about 2h40m of a poor stream. Pick 1
+  was a 720p60 re-encode at 1.7 Mbps; the broadcast feed (648p60, same bitrate) lost
+  to it on resolution alone and was used only after pick 1 froze about 20 min before
+  the end. Two fixes in the ranking:
+  - **Picture check:** `quality._picture` decodes 1.5 s of the segment already
+    downloaded (every third frame, 540p, one thread, FFmpeg `blockdetect`, about 1 s
+    of CPU). Sampled from that game's file: the re-encode read 1.44-2.09, the
+    broadcast 1.30. `mark_soft` flags a stream more than 20% blockier than the best
+    of its headroom tier; soft sorts after clean, ahead of resolution. `blurdetect`
+    was tried and dropped: 3x the CPU, and its order flipped once frames were sampled.
+  - **Preferred channels:** `PVARR_PREFERRED_CHANNELS`, whole words matched against
+    each link's row text on the event page (`aggregator.link_labels`, generic: the
+    text from one link to the next) and its URL. A match is probed first, is never
+    cut by `MAX_LINKS`, and outranks every other stream that keeps up. Row text is
+    shown in the Find list and in the picks log line.
+  - Proven by `TestChannelPreference` (5 tests, including the field case's numbers)
+    and the picture check run on segments cut from that recording, on the host's
+    and the container's FFmpeg.
+- [PENDING] **Field proof and calibration.** On the next games: does pick 1 look
+  good, and do event pages name the broadcast in a row often enough for keywords to
+  matter? Tune `PICTURE_MARGIN` (20%) from the `block` numbers in the picks log.
+  Known limits from the design review (2026-11-28): a stream whose picture was not
+  checked (slow downloads used its slot, or the budget ran short) counts as clean;
+  any text in a link's row can match a keyword (the page is trusted that far, and
+  a match never beats "keeps up"); the event-page re-check only refills dead slots,
+  so a preferred link it finds is never promoted to the primary. Not built: leaving
+  a healthy stream when a preferred one appears mid-game. Also from the review: the
+  ffprobe call now accepts segment formats only, and the base/anchor link patterns
+  are bounded (an unclosed tag made a padded page take minutes to parse).
+
 ## Roadmap to v1.0 (sponsor-approved 2026-11-09; replaces the 2026-11-05 roadmap)
 Re-ranked after five game nights, three daily link checks and three measurement
 nights for the browser sidecar. What they showed:

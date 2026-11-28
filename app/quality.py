@@ -13,9 +13,16 @@ working candidate this module:
      per second of download is the stream's headroom (2.0x = it arrives twice
      as fast as it plays);
   3. runs ffprobe on one segment for the real resolution, frame rate and
-     codec. ffprobe reads headers only: no decoding, a few milliseconds of CPU.
+     codec. ffprobe reads headers only: no decoding, a few milliseconds of CPU;
+  4. decodes 1.5 s of that segment (every third frame, scaled to 540p, one
+     thread) through FFmpeg's blockdetect for how blocky the picture is: a
+     starved re-encode reads blockier than the broadcast it was made from,
+     even at the same resolution and bitrate. About 1 s of one core on a
+     desktop (all frames are decoded; only every third is examined), several
+     on a Raspberry Pi; under `nice`, and skipped when the ranking budget
+     has no room left for it.
 
-Cost per stream: about 2-10 MB of download, typically 1-2 s; the caller
+Cost per stream: about 2-10 MB of download, typically 2-3 s; the caller
 bounds the total (aggregator.RANK_BUDGET_SEC) and abandons a stream that
 stalls. Candidates are
 measured one at a time: measured together they compete for the same link
@@ -49,6 +56,14 @@ SEGMENT_MAX_BYTES = 12 * 1024 * 1024    # ~10 s of 8 Mbps video, with margin
 SEGMENT_TIMEOUT_SEC = 12                # wall clock per segment
 PLAYLIST_TIMEOUT_SEC = 6
 FFPROBE_TIMEOUT_SEC = 10
+# Picture check (blockdetect). Measured 2026-11-28 on one game: a re-encoded
+# relay read 1.44-2.09, the broadcast feed it lost to on resolution 1.30
+# (lower is cleaner). Values depend on the content, so streams are compared
+# only with each other, at the same moment, never with a fixed number.
+PICTURE_SAMPLE_SEC = 1.5
+PICTURE_TIMEOUT_SEC = 5
+PICTURE_MIN_LEFT_SEC = 1.5     # less than this left in the slot: skip it
+PICTURE_MARGIN = 0.20          # blockier than the batch's best by more: "soft"
 SETUP_ALLOWANCE_SEC = 1.0   # DNS + TCP + TLS + first byte, paid on the warm-up segment
 MIN_VIDEO_KBPS = 100    # below this it is not a video feed, whatever it sniffs as
 
@@ -126,20 +141,22 @@ def _looks_like_media(data: bytes) -> bool:
     return data[:3] == b"ID3"
 
 
-def _ffprobe(data: bytes) -> Dict[str, Any]:
-    """Resolution, frame rate and codec of a segment's first video stream."""
+def _ffprobe(path: str) -> Dict[str, Any]:
+    """Resolution, frame rate and codec of a saved segment's first video stream.
+
+    Segment formats only: a "segment" that is really a playlist would
+    otherwise be opened as one and could point FFmpeg at local files.
+    """
     exe = find_executable("ffprobe") or "ffprobe"
-    with tempfile.NamedTemporaryFile(suffix=".ts") as fh:
-        fh.write(data)
-        fh.flush()
-        cmd = [exe, "-v", "error", "-select_streams", "v:0",
-               "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate,codec_name",
-               "-of", "json", fh.name]
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=FFPROBE_TIMEOUT_SEC)
-            stream = (json.loads(res.stdout or "{}").get("streams") or [{}])[0]
-        except (OSError, subprocess.SubprocessError, ValueError, IndexError):
-            return {}
+    cmd = [exe, "-v", "error", "-format_whitelist", "mpegts,mov,aac,mp3",
+           "-select_streams", "v:0",
+           "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate,codec_name",
+           "-of", "json", path]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=FFPROBE_TIMEOUT_SEC)
+        stream = (json.loads(res.stdout or "{}").get("streams") or [{}])[0]
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return {}
     fps = None
     for key in ("avg_frame_rate", "r_frame_rate"):
         num, _, den = str(stream.get(key) or "").partition("/")
@@ -154,6 +171,82 @@ def _ffprobe(data: bytes) -> Dict[str, Any]:
             "fps": fps, "codec": stream.get("codec_name")}
 
 
+_BLOCK_RE = re.compile(r"lavfi\.block=([0-9]+(?:\.[0-9]+)?)")
+
+
+def _parse_block(text: str) -> Optional[float]:
+    """Mean of the per-frame lavfi.block values in FFmpeg's metadata print."""
+    values = [float(v) for v in _BLOCK_RE.findall(text or "")]
+    values = [v for v in values if v == v and 0 <= v < 1000]   # drop nan / junk
+    return round(sum(values) / len(values), 3) if values else None
+
+
+def _picture(path: str, timeout: float = PICTURE_TIMEOUT_SEC) -> Optional[float]:
+    """How blocky a saved segment's picture is (FFmpeg blockdetect, lower is
+    cleaner), or None when it cannot be read in time.
+
+    MPEG-TS only, forced: a bare segment of anything else cannot be decoded
+    anyway, and a guessed format could open a playlist. Under `nice`, so a
+    running recording keeps the CPU first.
+    """
+    exe = find_executable("ffmpeg") or "ffmpeg"
+    cmd = [exe, "-hide_banner", "-nostdin", "-v", "error", "-threads", "1",
+           "-t", str(PICTURE_SAMPLE_SEC), "-f", "mpegts", "-i", path, "-an", "-sn", "-dn",
+           "-vf", "select=not(mod(n\\,3)),scale=-2:540:flags=fast_bilinear,"
+                  "blockdetect,metadata=print:file=-",
+           "-f", "null", "-"]
+    nice = find_executable("nice")
+    if nice:
+        cmd = [nice, "-n", "10"] + cmd
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return _parse_block(res.stdout)
+
+
+def preference(label: str, url: str, keywords: List[str]) -> int:
+    """Index of the first preferred-channel keyword in a link's label or URL
+    (whole words, any case); len(keywords) when none matches."""
+    haystack = f"{label or ''} {url or ''}".lower()
+    for n, word in enumerate(keywords):
+        if re.search(r"(?<![a-z0-9])" + re.escape(word) + r"(?![a-z0-9])", haystack):
+            return n
+    return len(keywords)
+
+
+def preferred_channels() -> List[str]:
+    """PVARR_PREFERRED_CHANNELS: comma-separated, strongest first."""
+    raw = os.environ.get("PVARR_PREFERRED_CHANNELS", "")
+    return [w.strip().lower() for w in raw.split(",") if w.strip()][:20]
+
+
+def _reference(values: List[float]) -> Optional[float]:
+    """The cleanest value of a tier, unless it is far cleaner than the next
+    (by over twice the margin): then it is most likely not the same picture
+    (a static "starting soon" card, a slate) and the next one is used."""
+    v = sorted(values)
+    if len(v) < 2:
+        return None     # nothing to compare with
+    if v[0] * (1 + 2 * PICTURE_MARGIN) < v[1]:
+        return v[1]
+    return v[0]
+
+
+def mark_soft(measured: Dict[int, Dict[str, Any]]) -> None:
+    """Flag `soft` on streams blockier than the reference of their headroom
+    tier (see _reference) by more than PICTURE_MARGIN. Compared within one
+    batch only; a stream whose picture was not checked is never soft."""
+    tiers: Dict[int, List[float]] = {}
+    for q in measured.values():
+        if q.get("block") is not None:
+            tiers.setdefault(score(q)[0], []).append(q["block"])
+    refs = {tier: _reference(values) for tier, values in tiers.items()}
+    for q in measured.values():
+        ref = refs.get(score(q)[0]) if q.get("block") is not None else None
+        q["soft"] = bool(ref and q["block"] > ref * (1 + PICTURE_MARGIN))
+
+
 def measure(res: Dict[str, Any], allow_private: bool = True,
             deadline: Optional[float] = None) -> Dict[str, Any]:
     """Quality of one working candidate, from its probe result `res`.
@@ -164,7 +257,7 @@ def measure(res: Dict[str, Any], allow_private: bool = True,
     out: Dict[str, Any] = {"measured": False, "height": None, "width": None, "fps": None,
                            "codec": None, "kbps": None, "headroom": None,
                            "declared_height": None, "declared_kbps": None, "note": "",
-                           "not_video": False, "wrapped": False}
+                           "not_video": False, "wrapped": False, "block": None}
     playlist = res.get("m3u8_url") or ""
     if not playlist:
         out["note"] = "no playlist to measure"
@@ -324,7 +417,15 @@ def measure(res: Dict[str, Any], allow_private: bool = True,
         if out_of_time and not out["measured"]:
             out["note"] = out["note"] or "out of time to measure"
         if first:
-            out.update({k: v for k, v in _ffprobe(first).items() if v})
+            # One temporary copy serves both looks at the segment.
+            with tempfile.NamedTemporaryFile(suffix=".ts") as fh:
+                fh.write(first)
+                fh.flush()
+                out.update({k: v for k, v in _ffprobe(fh.name).items() if v})
+                # The caller says whether the ranking budget still has room
+                # for it (aggregator._measure_all).
+                if res.get("_picture", True) and left() >= PICTURE_MIN_LEFT_SEC:
+                    out["block"] = _picture(fh.name, min(PICTURE_TIMEOUT_SEC, left()))
     except probe._FETCH_ERRORS as exc:
         out["note"] = f"could not measure: {type(exc).__name__}"
     except Exception as exc:  # measuring is a bonus; it must never sink a pick
@@ -476,9 +577,12 @@ def diversify(order: List[int], keys: Dict[int, str], slow: Dict[int, bool], pic
     return chosen
 
 
-def score(q: Dict[str, Any]) -> Tuple:
-    """Sort key, best first: keeps up, then real resolution, frame rate,
-    bitrate in 500 kbps steps, then headroom.
+def score(q: Dict[str, Any], pref: int = 0) -> Tuple:
+    """Sort key, best first: keeps up, then the preferred-channel rank
+    (`pref`, 0 = strongest), then a clean picture (not `soft`, see
+    mark_soft), then real resolution, frame rate, bitrate in 500 kbps steps,
+    then headroom. A preferred or clean stream that cannot keep up still
+    ranks below every one that does: it would stall.
 
     Unmeasured streams sit between those that keep up and those that do not:
     nothing is known against them, but nothing proves them good either.
@@ -488,7 +592,7 @@ def score(q: Dict[str, Any]) -> Tuple:
     """
     headroom = q.get("headroom")
     if headroom is None:
-        return (1, 0, 0, 0, 0, 0)   # unknown: nothing to sort on, page order stands
+        return (1, pref, 0, 0, 0, 0, 0, 0)   # unknown: nothing to sort on, page order stands
     else:
         tier = 0 if headroom >= MIN_HEADROOM else 2
     # A resolution ffprobe saw beats one the playlist merely claims
@@ -501,7 +605,8 @@ def score(q: Dict[str, Any]) -> Tuple:
     claimed = 0 if height or not trusted else min(q.get("declared_height") or 0, 2160)
     smooth = 1 if (q.get("fps") or 0) >= 48 else 0
     kbps = q.get("kbps") or (min(q.get("declared_kbps") or 0, 50000) if trusted else 0)
-    return (tier, -height, -claimed, -smooth, -(kbps // 500), -(headroom or 0))
+    soft = 1 if q.get("soft") else 0
+    return (tier, pref, soft, -height, -claimed, -smooth, -(kbps // 500), -(headroom or 0))
 
 
 def summary(q: Dict[str, Any]) -> str:
@@ -518,6 +623,8 @@ def summary(q: Dict[str, Any]) -> str:
     if q.get("headroom") is not None:
         h = q["headroom"]
         parts.append(f"{h:.1f}x real-time" + (" (too slow)" if h < MIN_HEADROOM else ""))
+    if q.get("block") is not None:
+        parts.append(f"block {q['block']:.2f}" + (" (soft picture)" if q.get("soft") else ""))
     text = " · ".join(parts)
     if q.get("note"):
         text = f"{text} ({q['note']})" if text else q["note"]

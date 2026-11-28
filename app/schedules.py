@@ -179,6 +179,10 @@ def describe_picks(result: Optional[Dict[str, Any]]) -> str:
         text = f"#{n} {host} {quality.summary(q) if q else 'unranked'}".rstrip()
         if pick.get("via") == "browser":
             text += " (found by the browser sidecar)"
+        if pick.get("preferred"):
+            text += " [preferred channel]"
+        if pick.get("label"):
+            text += f' "{str(pick["label"])[:60]}"'
         # Same real feed as an earlier pick (quality.source_key): that backup
         # dies with it.
         key = quality.source_key(pick.get("m3u8_url") or "")

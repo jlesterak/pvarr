@@ -872,6 +872,7 @@
                 <li class="truncate" :title="t.note">
                   <span x-text="t.ok ? '\u2713' : '\u2715'" :class="t.ok ? 'text-emerald-400' : 'text-rose-400'"></span>
                   <span x-show="t.source" class="font-semibold text-slate-300" x-text="t.source"></span>
+                  <span x-show="t.label" class="text-sky-300" :title="t.label" x-text="'[' + (t.label || '').slice(0, 40) + ']'"></span>
                   <span x-text="t.url + ' \u2014 ' + t.note"></span>
                   <span x-show="t.fixable" class="text-amber-400" title="A manual step could get this one working: see the note">(fixable by hand)</span>
                 </li>

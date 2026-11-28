@@ -36,6 +36,9 @@ services:
       # owned by you: `id -u` and `id -g`.
       - PUID=${PUID:-1000}
       - PGID=${PGID:-1000}
+      # Optional: words naming broadcasts to prefer on an event page,
+      # strongest first (e.g. "network a, home feed"). See docs/installation.md.
+      - PVARR_PREFERRED_CHANNELS=${PVARR_PREFERRED_CHANNELS:-}
       - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}

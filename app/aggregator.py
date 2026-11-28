@@ -37,12 +37,13 @@ can take about two minutes before the minute of probing starts.
 import logging
 import os
 import queue
+from html import unescape as html_unescape
 import re
 import threading
 import time
 from collections import Counter, deque
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
 
 import requests
@@ -61,6 +62,9 @@ PICK = 3
 # RANK_BUDGET_SEC is a hard wall clock for all the measuring together.
 GATHER = 6
 RANK_BUDGET_SEC = 20
+# Typical cost of one measurement including the picture check (quality.py),
+# used to decide whether the budget still has room for that check.
+RANK_EST_WITH_PICTURE_SEC = 3.0
 # When all GATHER are one source (several sites relaying one origin: 6 of 7
 # on a real page), probing goes on down the page for a different one, up to
 # GATHER_MAX working links. Only links that add a source are measured on top.
@@ -101,8 +105,10 @@ _ASSET_EXTENSIONS = (
 # Anchors, plus the data-* attributes and JS navigation that click-handler
 # link tables use instead of a plain href.
 _HREF_RE = re.compile(
-    r"""(?:<a\b[^>]*?\bhref|\bdata-(?:href|url|link|src))\s*=\s*["']([^"'<>\s]+)["']""", re.I)
-_BASE_RE = re.compile(r"""<base\s[^>]*href\s*=\s*["']([^"']+)""", re.I)
+    r"""(?:<a\b[^>]{0,2048}?\bhref|\bdata-(?:href|url|link|src))\s*=\s*["']([^"'<>\s]+)["']""", re.I)
+# Bounded: an unbounded [^>]* rescans to the end of the page from every
+# unclosed tag, which a padded 2 MB page turns into minutes.
+_BASE_RE = re.compile(r"""<base\s[^>]{0,512}?href\s*=\s*["']([^"']+)""", re.I)
 # An off-site host linked more often than this is a sister site's menu, not
 # streams: each stream site appears once or twice on an event page.
 MAX_LINKS_PER_HOST = 5
@@ -263,6 +269,50 @@ def extract_links(html: str, page_url: str) -> List[str]:
     kept = [u for u in kept
             if _site(u) == page_site or per_host[urlsplit(u).hostname] <= MAX_LINKS_PER_HOST]
     return kept
+
+
+_TAG_RE = re.compile(r"<[^>]*>")
+_OPEN_TAIL_RE = re.compile(r"<[^>]*$")
+_ROW_OPEN_RE = re.compile(r"<(?:tr|li)\b", re.I)
+_ROW_CLOSE_RE = re.compile(r"</(?:tr|li)\s*>", re.I)
+MAX_LABEL = 160
+
+
+def link_labels(html: str, page_url: str, links: Sequence[str]) -> Dict[str, str]:
+    """Each link's visible row text on the event page: from where the link
+    is named to where the next link starts, tags stripped. Link tables put
+    a site's name, resolution and channel there; nothing here knows a site.
+    """
+    text = probe._normalise(html, dict(probe._JS_VAR_RE.findall(html)))
+    base_tag = _BASE_RE.search(text)
+    base = urljoin(page_url, base_tag.group(1).strip()) if base_tag else page_url
+    spots = [(m.start(), m.end(), urljoin(base, m.group(1).strip()))
+             for m in _HREF_RE.finditer(text)]
+    wanted = {u.rstrip("/") for u in links}
+    out: Dict[str, str] = {}
+    for n, (start, end, url) in enumerate(spots):
+        key = _unwrap_redirect(_strip_fragment(url), _site(page_url)).rstrip("/")
+        if key not in wanted or key in out:
+            continue
+        stop = spots[n + 1][0] if n + 1 < len(spots) else len(text)
+        prev_end = spots[n - 1][1] if n else max(0, start - 4000)
+        # Inside a table row or list item (opened since the previous link):
+        # the whole row, so a channel cell before the link counts.
+        opened = [m.start() for m in _ROW_OPEN_RE.finditer(text, max(prev_end, start - 4000), start)]
+        closed = _ROW_CLOSE_RE.search(text, end, min(len(text), end + 4000))
+        if opened and closed:
+            chunk = text[opened[-1]:closed.start()]
+        else:
+            chunk = text[end:min(stop, end + 4000)]
+            chunk = chunk[chunk.find(">") + 1:] if ">" in chunk else chunk   # rest of the opening tag
+        chunk = _OPEN_TAIL_RE.sub("", chunk)    # the next link's tag, cut open at its href
+        # Tags out, entities decoded, then tags out again: a row's tooltip
+        # attribute may carry escaped markup.
+        label = " ".join(_TAG_RE.sub(" ", html_unescape(_TAG_RE.sub(" ", chunk))).split())
+        label = "".join(c for c in label if c.isprintable())   # no terminal escapes in the log
+        if label:
+            out[key] = label[:MAX_LABEL]
+    return {u: out[u.rstrip("/")] for u in links if u.rstrip("/") in out}
 
 
 def _plain_session():
@@ -480,8 +530,14 @@ def pick_first_working(
     idle: bool = False,
     start_waiting: bool = False,
     still_idle: Optional[Callable[[], bool]] = None,
+    labels: Optional[Dict[str, str]] = None,
+    keywords: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """Probe links concurrently; keep the first `pick` that work, in link order.
+
+    `labels` (link -> its row text on the event page) and `keywords` (the
+    preferred channels, strongest first) rank a matching stream above every
+    other that keeps up; quality.score has the order.
 
     `second_fn(url, deadline)` (the browser sidecar, when configured) gets a
     second look at links the probe found no playlist on, only if the probe
@@ -512,6 +568,11 @@ def pick_first_working(
     interpreter exit -- the executor's workers are joined then -- which held
     a container stop for close to a minute.
     """
+    labels = labels or {}
+    words = [w for w in keywords if w]
+
+    def pref(i: int) -> int:
+        return quality.preference(labels.get(links[i], ""), links[i], words) if words else 0
     want = max(pick, gather or pick) if measure_fn else pick
     want_max = max(want, gather_max) if measure_fn else want
     results: Dict[int, Dict[str, Any]] = {}
@@ -592,8 +653,12 @@ def pick_first_working(
     not_video = {i for i in working if measured.get(i, {}).get("not_video")}
     working = [i for i in working if i not in not_video]
     if measured:
+        # Blockier than the best of its tier: a re-encode, ranked after the
+        # clean ones (quality.mark_soft).
+        quality.mark_soft(measured)
+    if measured or words:
         # Stable sort: equal scores keep page order.
-        working.sort(key=lambda i: quality.score(measured.get(i, {})))
+        working.sort(key=lambda i: quality.score(measured.get(i, {}), pref(i)))
     keys = {i: quality.source_key(results[i].get("m3u8_url", "")) for i in working}
     if measured:
         # Backups from different real sources where possible (several sites
@@ -618,6 +683,8 @@ def pick_first_working(
             "impersonate": bool(res.get("impersonate")),
             "via": res.get("via", ""),
             "message": message,
+            "label": labels.get(links[i], ""),
+            "preferred": bool(words) and pref(i) < len(words),
             **({"quality": q} if q else {}),
         })
     for i, url in enumerate(links):
@@ -637,7 +704,9 @@ def pick_first_working(
             note = ("works" + (f", pick {rank}" if rank else ", ranked lower")
                     + (f" (same source as pick {same})" if same else "")
                     + (f": {quality.summary(measured[i])}" if quality.summary(measured[i]) else ""))
-        tried.append({"url": url, "ok": ok, "note": note,
+        if ok and words and pref(i) < len(words):
+            note += " (preferred channel)"
+        tried.append({"url": url, "ok": ok, "note": note, "label": labels.get(url, ""),
                       # A manual step could rescue it (probe.fixable_kind).
                       "fixable": "" if ok or i in not_video else res.get("fixable", "")})
     sources = len({keys.get(i) or f"?{i}" for i in chosen})
@@ -846,8 +915,12 @@ def _measure_all(candidates: Dict[int, Dict[str, Any]],
             break
         slot_end = min(deadline - 1.0, now + max(remaining / (len(order) - n), RANK_SLOT_MIN_SEC))
         box: Dict[str, Any] = {}
+        # The picture check only while the budget can still cover every
+        # candidate left at its usual cost: it must not leave the later ones
+        # (often the extra sources) unmeasured.
+        picture = remaining >= (len(order) - n) * RANK_EST_WITH_PICTURE_SEC
 
-        def run(res=candidates[i], box=box, slot_end=slot_end):
+        def run(res=dict(candidates[i], _picture=picture), box=box, slot_end=slot_end):
             try:
                 box["q"] = measure_fn(res, slot_end)
             except Exception:  # a measuring bug must not sink the pick
@@ -923,7 +996,18 @@ def find_streams(
         result["skipped_private"] = len(links) - len(public)
         links = public
     held = {u.rstrip("/") for u in exclude}
-    links = [u for u in links if u.rstrip("/") not in held][:MAX_LINKS]
+    links = [u for u in links if u.rstrip("/") not in held]
+    try:
+        labels = link_labels(page["html"], page["url"], links)
+    except Exception:   # a label is a bonus; it must never cost the scan
+        logger.exception("Could not read link labels on %s", page["url"])
+        labels = {}
+    keywords = quality.preferred_channels()
+    if keywords:
+        # Preferred channels first, before the cap, so they are probed and
+        # gathered first and never cut off the end of a long page.
+        links.sort(key=lambda u: quality.preference(labels.get(u, ""), u, keywords))
+    links = links[:MAX_LINKS]
     result["links_found"] = len(links)
     if not links:
         result["message"] = ("No stream links found on that page. If it only shows "
@@ -949,7 +1033,8 @@ def find_streams(
             second = _rejecting(second, rejected)
     chosen = pick_first_working(links, probe_fn=probe_fn, abort=abort,
                                 gather=GATHER, measure_fn=measure, second_fn=second, idle=idle,
-                                start_waiting=start_waiting, still_idle=still_idle)
+                                start_waiting=start_waiting, still_idle=still_idle,
+                                labels=labels, keywords=keywords)
     result.update(picked=chosen["picked"], tried=chosen["tried"])
     result["ok"] = bool(chosen["picked"])
     n = len(chosen["picked"])

@@ -42,6 +42,27 @@ which runs the same check first when no stream link has been entered. PVArr:
    the ones that do not. A segment that is not video (an error
    page served as a 200) does not count as measured, and a resolution
    ffprobe actually saw beats one the playlist merely claims.
+   **Picture check.** PVArr also decodes 1.5 s of one segment per stream
+   (FFmpeg `blockdetect` on every third frame at 540p, one thread under
+   `nice`: about 1 s of CPU on a desktop, several on a Raspberry Pi) for how
+   blocky it is. Streams are compared with each other only: one more than
+   20% blockier than the cleanest stream that keeps up is marked `soft
+   picture` and ranked after the clean ones, ahead of resolution. A starved
+   re-encode at 720p can look far worse than the broadcast it was made from
+   at 648p, at the same bitrate. A stream far cleaner than all the others
+   (by over 40%) is most likely showing something else, such as a
+   "starting soon" card, so the next cleanest is the yardstick instead. The
+   check is skipped when the measuring budget runs short, times out, or
+   cannot decode the segment; such a stream counts as clean, and so does
+   every stream when only one was checked.
+   **Preferred channels.** `PVARR_PREFERRED_CHANNELS` (comma-separated,
+   strongest first) is matched as whole words against each link's row text
+   on the event page (a table row or list item holding the link, otherwise
+   the text from the link to the next one) and its URL. A match is probed first and ranks above
+   every other stream that keeps up, before the picture check and
+   resolution. The Find list shows each link's row text in brackets; most
+   rows carry a site's own branding, so a preference only helps on pages
+   that name the broadcast.
    **Backups come from different real sources where possible.** Several
    sites often relay one origin feed through numbered edge servers; as
    failover those are one source, because they die together. PVArr compares
