@@ -54,7 +54,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
     text from one link to the next) and its URL. A match is probed first, is never
     cut by `MAX_LINKS`, and outranks every other stream that keeps up. Row text is
     shown in the Find list and in the picks log line.
-  - Proven by `TestChannelPreference` (5 tests, including the field case's numbers)
+  - Proven by `TestChannelPreference` (7 tests, including the field case's numbers)
     and the picture check run on segments cut from that recording, on the host's
     and the container's FFmpeg.
 - [PENDING] **Field proof and calibration.** On the next games: does pick 1 look
