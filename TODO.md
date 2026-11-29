@@ -57,6 +57,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   - Proven by `TestChannelPreference` (7 tests, including the field case's numbers)
     and the picture check run on segments cut from that recording, on the host's
     and the container's FFmpeg.
+- Released in v0.21.0 (2026-11-28).
 - [PENDING] **Field proof and calibration.** On the next games: does pick 1 look
   good, and do event pages name the broadcast in a row often enough for keywords to
   matter? Tune `PICTURE_MARGIN` (20%) from the `block` numbers in the picks log.
@@ -83,6 +84,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   Design review fixes: a hand-edited `settings.json` of the wrong shape is set aside instead of stopping
   start-up; the "when it applies" note per setting matches when each is read (commercial settings at a
   recording's finish, resume limits at a restart).
+- Settings tab released in v0.21.0 (2026-11-28).
 - [PENDING] **Decide: Host-header check (DNS rebinding).** Raised in the settings review: a web page the
   operator visits can rebind its hostname to the PVArr host and become same-origin. Every route was already
   reachable that way; the Settings tab is the first whose change lasts (e.g. commercial `cut` with no original
@@ -229,7 +231,7 @@ Open, in order (each version still needs the sponsor's approval to ship):
     errors when run on its own (its fake FFmpeg launcher meets a command without `-i`), at v0.19.0 too, and
     failed once in a full run on a host under heavy disk load. It passes in a normal full run. Make it stand
     alone or drop it.
-- [PENDING] **v0.21: follow a team.**
+- [PENDING] **v0.22: follow a team.** (renumbered: v0.21.0 shipped channel preferences, the picture check and the Settings tab, 2026-11-28)
   - A follow list; every 30 min the saved event-list pages are read (as the Events
     tab does) and a followed team's game gets a schedule, once, with 30 min kept
     after the end by default.
@@ -240,7 +242,7 @@ Open, in order (each version still needs the sponsor's approval to ship):
     stored, logged or shown. If the lookup fails, the scheduled end plus the kept
     time applies. This would be PVArr's first outside call at run time, so it stays
     off unless switched on and the README says so.
-- [PENDING] **v0.22: fewer and visible gaps.**
+- [PENDING] **v0.23: fewer and visible gaps.**
   - Decide the freeze timer from at least three games of stall logs.
   - Measure where the ~25 s of a failover goes; if connecting dominates, reuse the
     playlist and headers the 90 s backup check already resolved.
@@ -250,7 +252,7 @@ Open, in order (each version still needs the sponsor's approval to ship):
     segment loss is still above about 1% of a programme after the items above. The
     other half of the old "fewer gaps" item, stepping down to a lighter level,
     shipped in v0.16.0 and still waits for its first field proof.
-- [PENDING] **v0.23: release candidate.** The review follow-ups under "DNS-blocked
+- [PENDING] **v0.24: release candidate.** The review follow-ups under "DNS-blocked
   sources" (`init: true`, healthcheck `start_period`, a rebroadcast channel that does
   not come back after a clean restart, a partial `.mp4` after a killed remux, comskip
   under `nice`); remove `detect-headers`, which the sidecar supersedes; prove that a
@@ -258,7 +260,7 @@ Open, in order (each version still needs the sponsor's approval to ship):
   document the names; README "How it differs"; close or archive the stale open
   items further down.
 - [PENDING] **v1.0.0** when the four criteria hold. The ten-game count starts with
-  the first game recorded on v0.21.
+  the first game recorded on v0.22.
 
 Not pursuing: stitching different broadcasts together, scorebug OCR, site-specific
 code, DRM, a built-in player, transcoding, a bookmarklet (the sidecar covers it),

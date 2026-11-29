@@ -4,6 +4,17 @@ All notable changes to PVArr are listed here, in [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-11-28
+
+### Added
+- Stream ranking checks the picture: 1.5 s of each working stream is decoded (FFmpeg `blockdetect`, one thread under `nice`) and a stream more than 20% blockier than the cleanest is ranked after the clean ones, ahead of resolution. A far-cleaner outlier (a static card) is not the yardstick; the check is skipped when the ranking budget runs short.
+- `PVARR_PREFERRED_CHANNELS`: whole-word keywords matched against each link's event-page row and URL; a match is probed first, never cut by the link cap, and ranked above every other stream that keeps up. The Find list and the picks log show each link's row text.
+- Settings tab and `GET/PUT /api/settings`, `DELETE /api/settings/{key}`: 11 settings changeable without a restart, saved in `/config/settings.json`, winning over the environment.
+
+### Security
+- ffprobe opens segment formats only; a playlist posing as a segment can no longer point it at local files. The picture check forces MPEG-TS.
+- The `<base>` and `<a href>` patterns on event pages are bounded; a padded page with unclosed tags took minutes to parse.
+
 ## [0.20.3] - 2026-11-22
 
 ### Fixed
