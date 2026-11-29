@@ -105,12 +105,15 @@ def _normalise(spec: Dict[str, Any], value: Any) -> str:
             raise ValueError("must be a whole number")
         if number < spec["min"] or number > spec["max"]:
             raise ValueError(f"must be between {spec['min']} and {spec['max']}")
+        number += 0.0       # -0 reads as 0
         return str(int(number)) if kind == "int" else f"{number:g}"
     if kind == "choice":
         text = str(value).strip().lower()
         if text not in spec["choices"]:
             raise ValueError("must be one of " + ", ".join(spec["choices"]))
         return text
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        raise ValueError("must be text")
     text = " ".join(str(value).split())     # text: one line
     if len(text) > MAX_TEXT:
         raise ValueError(f"is longer than {MAX_TEXT} characters")

@@ -10742,7 +10742,7 @@ class TestSettings(unittest.TestCase):
         for bad in ({"PVARR_MIN_FREE_GB": "-1"}, {"PVARR_MIN_FREE_GB": "nan"},
                     {"PVARR_MAX_RESUME_ATTEMPTS": "2.5"}, {"PVARR_COMSKIP_MODE": "delete"},
                     {"PVARR_PREFERRED_CHANNELS": "a\x1bb"}, {"PVARR_RECORDINGS_DIR": "/etc"},
-                    {"PVARR_COMSKIP": "maybe"}):
+                    {"PVARR_COMSKIP": "maybe"}, {"PVARR_PREFERRED_CHANNELS": ["a"]}):
             errors = store.update(dict(bad, PVARR_MAX_HOURS="2"))
             self.assertTrue(errors, bad)
             self.assertNotIn("PVARR_MAX_HOURS", os.environ)
