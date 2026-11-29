@@ -115,6 +115,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
     the picture check's; each is bounded by its timeout and joins with the monitor thread.
   - Image: `tesseract-ocr` pulls its English and OSD data and leptonica, an estimated
     15-20 MB compressed; measure at the next image build.
+- Released in v0.22.0 (2026-11-28).
 - [PENDING] **Field proof:** the first live games on the new image. Expect "the teams
   are on screen" within minutes of puck drop and no false warning; note any pre-game
   show long enough to trip it. Hockey only proven so far; football/basketball bugs untested.
@@ -282,7 +283,7 @@ Open, in order (each version still needs the sponsor's approval to ship):
     errors when run on its own (its fake FFmpeg launcher meets a command without `-i`), at v0.19.0 too, and
     failed once in a full run on a host under heavy disk load. It passes in a normal full run. Make it stand
     alone or drop it.
-- [PENDING] **v0.22: follow a team.** (renumbered: v0.21.0 shipped channel preferences, the picture check and the Settings tab, 2026-11-28)
+- [PENDING] **v0.23: follow a team.** (renumbered twice: v0.21.0 shipped channel preferences, the picture check and the Settings tab; v0.22.0 the score-bug check, 2026-11-28)
   - A follow list; every 30 min the saved event-list pages are read (as the Events
     tab does) and a followed team's game gets a schedule, once, with 30 min kept
     after the end by default.
@@ -293,7 +294,7 @@ Open, in order (each version still needs the sponsor's approval to ship):
     stored, logged or shown. If the lookup fails, the scheduled end plus the kept
     time applies. This would be PVArr's first outside call at run time, so it stays
     off unless switched on and the README says so.
-- [PENDING] **v0.23: fewer and visible gaps.**
+- [PENDING] **v0.24: fewer and visible gaps.**
   - Decide the freeze timer from at least three games of stall logs.
   - Measure where the ~25 s of a failover goes; if connecting dominates, reuse the
     playlist and headers the 90 s backup check already resolved.
@@ -303,7 +304,7 @@ Open, in order (each version still needs the sponsor's approval to ship):
     segment loss is still above about 1% of a programme after the items above. The
     other half of the old "fewer gaps" item, stepping down to a lighter level,
     shipped in v0.16.0 and still waits for its first field proof.
-- [PENDING] **v0.24: release candidate.** The review follow-ups under "DNS-blocked
+- [PENDING] **v0.25: release candidate.** The review follow-ups under "DNS-blocked
   sources" (`init: true`, healthcheck `start_period`, a rebroadcast channel that does
   not come back after a clean restart, a partial `.mp4` after a killed remux, comskip
   under `nice`); remove `detect-headers`, which the sidecar supersedes; prove that a
@@ -311,12 +312,13 @@ Open, in order (each version still needs the sponsor's approval to ship):
   document the names; README "How it differs"; close or archive the stale open
   items further down.
 - [PENDING] **v1.0.0** when the four criteria hold. The ten-game count starts with
-  the first game recorded on v0.22.
+  the first game recorded on v0.23.
 
-Not pursuing: stitching different broadcasts together, scorebug OCR, site-specific
+Not pursuing: stitching different broadcasts together, site-specific
 code, DRM, a built-in player, transcoding, a bookmarklet (the sidecar covers it),
 an arm64 image (until someone asks), sending every recording through the relay
 (an architecture change for a small gain).
+Scorebug OCR was on this list (2026-11-05, in favour of the page-title check); reopened 2026-11-28 by the sponsor for the score-bug check, after a whole channel airing other programmes got past the title check.
 
 ## Longer-term candidates
 - A retention/cleanup policy for old recordings on disk. Not planned: the full

@@ -4,6 +4,11 @@ All notable changes to PVArr are listed here, in [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-11-28
+
+### Added
+- Score-bug check: every 2 min one frame of the recording is read with Tesseract, letters only (no score or clock), for either team's code or name. A source showing neither for 20 min gets one warning line and one notification; nothing is switched. A source seen once is not checked again. Off without Tesseract, for unknown teams and rebroadcasts. The image adds `tesseract-ocr`.
+
 ## [0.21.0] - 2026-11-28
 
 ### Added
