@@ -70,7 +70,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   ffprobe call now accepts segment formats only, and the base/anchor link patterns
   are bounded (an unclosed tag made a padded page take minutes to parse).
 
-## Score-bug check (planned 2026-11-28)
+## Score-bug check (2026-11-28)
 - Symptom: a hockey recording spent about 40 min on a regional network's channel while
   that channel aired other programmes (a card game, then a boxing replay). Every link
   relayed the same channel, including one whose playlist path carried the game's event
@@ -78,16 +78,47 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   game was on a partner channel; the sponsor found it by looking and pressed Wrong game.
 - Rejected: an "ice on screen" colour check. On frames sampled from that file, hockey
   read 0.50 but 3 of 21 non-hockey frames (bright ads) read 0.42-0.52.
-- [PENDING] **Plan:** warn-only check in the monitor thread. Every 2 min, decode one
-  frame from the tail of the recording's own file and OCR the top and bottom strips,
-  **letters only** (digits are never read, so no score or clock), and look for the two
-  teams' codes (`tags.team_spellings`). No code for 10 min on a source → log line plus
-  one notification per source. Off when Tesseract is missing or the teams are unknown.
-  Adds `tesseract-ocr` to the image.
-  Order: (1) go/no-go on frames from that file in a throwaway container: a code read
-  in ≥60% of in-play frames and 0 hits on the other programmes; (2) design review;
-  (3) build + tests; (4) offline replay of that file, then one live game. Failing over
-  by itself is a later decision, on evidence.
+- [COMPLETED] **Built (2026-11-28):** `app/scorebug.py`, called from the recorder's
+  monitor thread every 2 min. One keyframe from the last 15 MB of the recording's own
+  file; Tesseract reads the top 22% and bottom 25% (2x, grey) with a **letters-only**
+  whitelist, so no score or clock is ever read; whole-word match on the teams' codes and
+  one-word names (`tags.team_spellings`). No match on a source for 20 min (at least 4
+  reads) → one log line and one notification per source. A source that has shown the
+  teams once is not checked again (ads and intermissions carry no bug). Tesseract runs
+  single-threaded (`OMP_THREAD_LIMIT=1`) under `nice`. Off when Tesseract is missing,
+  either team is unknown, or the session is a rebroadcast. Adds `tesseract-ocr` to the image.
+- Proven on that recording (frames in a scratch dir, never committed):
+  - Go/no-go, 58 frames: 0 team hits on 28 frames of the other programmes; teams read
+    on about two thirds of frames with the bug on screen (14/22 with these settings).
+    Tighter crops, 3x and inverted text were tried and read no better.
+  - Real module on 16 slices of the file in a throwaway container: no hits in the
+    wrong-programme part, hits in 3 of the 4 in-play slices; 1.3-3.8 s of one core per read after the review fixes.
+  - Measured on the way: unthrottled Tesseract used every core (load 21 on 8 with four
+    runs at once), hence the thread limit.
+  - `TestScoreBugCheck` (11 tests): whole-word match, both teams required, tail reads
+    only the current source, one warning after the window, a sighting silences the
+    source, a reconnect keeps the window, failover starts a new one, a read straddling
+    a switch is discarded, three Tesseract failures turn it off, an empty read is not
+    a failure, off without Tesseract.
+- Design review (Architect, Security, DevOps; 2026-11-28), all acted on before commit:
+  - The window was reset on every reconnect (`_on_first_data` runs per attempt), so a
+    flaky source never warned and a confirmed one was re-checked: state is now per
+    feed key, and a read that straddles a switch is discarded (generation counter).
+  - The first read after a switch looked at the previous source's footage: reads now
+    start at the file size when the source began, need 2 MB of it, and wait 30 s.
+  - Bounds: 25 s budget per read (10 s per step), frame capped at 1080p and 8 MB,
+    FFmpeg limited to the pipe protocol with forced formats.
+  - A broken Tesseract would have retried every 2 min all game unseen: three failures
+    in a row turn the check off with a WARN line. The replay then showed an empty read
+    (dark frame) counted as a failure; fixed and tested.
+  - Accepted: the short FFmpeg/Tesseract runs are not in the process registry, like
+    the picture check's; each is bounded by its timeout and joins with the monitor thread.
+  - Image: `tesseract-ocr` pulls its English and OSD data and leptonica, an estimated
+    15-20 MB compressed; measure at the next image build.
+- [PENDING] **Field proof:** the first live games on the new image. Expect "the teams
+  are on screen" within minutes of puck drop and no false warning; note any pre-game
+  show long enough to trip it. Hockey only proven so far; football/basketball bugs untested.
+  Failing over by itself stays a later decision, on evidence.
 
 ## Settings tab (2026-11-28)
 - [COMPLETED] Sponsor request: the knobs tuned most often belong on the dashboard, not in `.env` plus a

@@ -52,6 +52,7 @@ OPTIONAL_NOTES = {
     "detect-headers": "one fewer route for pages that hide their m3u8 behind redirects",
     "yt-dlp": "no way to resolve a page whose player fetches its manifest over XHR",
     "comskip": "no commercial detection (only used when PVARR_COMSKIP=1)",
+    "tesseract": "no score-bug check (a wrong-programme warning)",
 }
 
 
@@ -71,6 +72,7 @@ def check_dependencies(verbose: bool = True) -> dict:
         "detect-headers": find_executable("detect-headers-py.py", ["detect-headers.sh", "detect-headers"]),
         "yt-dlp":         find_executable("yt-dlp"),
         "comskip":        find_executable("comskip"),
+        "tesseract":      find_executable("tesseract"),
     }
 
     all_required_ok = all(v for v in required.values())

@@ -12924,6 +12924,137 @@ class TestRefererMemory(unittest.TestCase):
 
 
 
+class TestScoreBugCheck(unittest.TestCase):
+    """Score-bug check (app/scorebug.py, Recorder._check_score_bug). Field
+    case 2026-11-28: a hockey recording spent ~40 min on a channel airing
+    other programmes; every link relayed that channel."""
+
+    def setUp(self):
+        from app import scorebug
+        self.scorebug = scorebug
+        self.tmp = tempfile.mkdtemp(prefix="pvarr-bug-")
+        self.alerts = []
+        self.rec = StreamFailoverRecorder(
+            "test-id", ["http://a.example/1.m3u8", "http://b.example/2.m3u8"],
+            str(Path(self.tmp) / "out.ts"),
+            on_alert_callback=lambda rid, title, body: self.alerts.append(body),
+            expected_teams=("San Jose Sharks", "Colorado Avalanche"))
+        self.rec.status = "recording"
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def start_source(self, index):
+        self.rec.current_candidate_index = index
+        self.rec._on_first_data(self.rec.candidates[index])
+        return self.rec._bug_since + 30.0      # first read is due 30 s in
+
+    def run_reads(self, texts, start, step=120.0):
+        """Feed OCR results one per interval from `start`; returns the next time.
+        A text that is an exception class is raised by the read."""
+        def read(path, floor=0):
+            item = feed.pop(0)
+            if isinstance(item, type):
+                raise item()
+            return item
+        feed = list(texts)
+        now = start
+        with patch.object(self.scorebug, "available", return_value=True), \
+                patch.object(self.scorebug, "read_letters", side_effect=read):
+            for _ in texts:
+                self.rec._check_score_bug(now)
+                now += step
+        return now
+
+    def bug_logs(self, needle):
+        return sum(needle in line for line in self.rec.log_history)
+
+    def test_matches_whole_words_only(self):
+        words = {"SJ", "COL", "AVALANCHE"}
+        self.assertEqual(self.scorebug.matches("ST SJ COL", words), {"SJ", "COL"})
+        self.assertEqual(self.scorebug.matches("COLD SJX FIGHT SPORTS", words), set())
+
+    def test_team_words_need_both_teams(self):
+        words = self.scorebug.team_words("San Jose Sharks", "Colorado Avalanche")
+        self.assertTrue({"SJ", "COL", "SHARKS", "AVALANCHE"} <= words, words)
+        self.assertEqual(self.scorebug.team_words("Colorado Avalanche", "No Such Team"), frozenset())
+
+    def test_no_text_is_not_a_failure(self):
+        """Field case: a dark frame made Tesseract exit 0 with no output, which
+        was counted as a failure (three in a row turn the check off)."""
+        def run(cmd, data, deadline):
+            return b"" if "stdin" in cmd else b"png"
+        path = Path(self.tmp) / "t.ts"
+        path.write_bytes(b"x" * (3 * 1024 * 1024))
+        with patch.object(self.scorebug, "_run", side_effect=run), \
+                patch.object(self.scorebug, "find_executable", return_value="/bin/true"):
+            self.assertEqual(self.scorebug.read_letters(str(path)).strip(), "")
+
+    def test_tail_reads_only_the_current_source(self):
+        path = Path(self.tmp) / "t.ts"
+        path.write_bytes(b"a" * (3 * 1024 * 1024) + b"b" * (3 * 1024 * 1024))
+        tail = self.scorebug._tail(str(path), floor=3 * 1024 * 1024)
+        self.assertEqual(set(tail), {ord("b")})
+        self.assertIsNone(self.scorebug._tail(str(path), floor=5 * 1024 * 1024))  # 1 MB new
+
+    def test_other_programme_warns_once_after_the_window(self):
+        now = self.run_reads(["FIGHT SPORTS"] * 9, self.start_source(0))
+        self.assertEqual(self.alerts, [])          # 9 reads, under 20 min
+        self.run_reads(["POKER"] * 5, now)
+        self.assertEqual(len(self.alerts), 1)
+        self.assertIn("Candidate 1", self.alerts[0])
+
+    def test_teams_seen_once_silence_the_source(self):
+        """Ads and intermissions carry no bug: after one sighting, no more reads."""
+        now = self.run_reads(["", "SJ COL"], self.start_source(0))
+        self.run_reads(["ADVERT"] * 20, now)       # never consumed: not read again
+        self.assertEqual(self.alerts, [])
+        self.assertEqual(self.bug_logs("teams are on screen"), 1)
+
+    def test_reconnect_to_the_same_source_keeps_its_window(self):
+        """_on_first_data runs on every attempt; a flaky source must still warn,
+        and a confirmed one must stay confirmed."""
+        now = self.run_reads(["POKER"] * 6, self.start_source(0))
+        self.rec._on_first_data(self.rec.candidates[0])         # reconnect
+        self.run_reads(["POKER"] * 6, now)
+        self.assertEqual(len(self.alerts), 1)
+
+    def test_failover_starts_a_new_window(self):
+        now = self.run_reads(["POKER"] * 8, self.start_source(0))
+        self.start_source(1)
+        self.run_reads(["POKER"] * 3, now)         # 3 reads on the new source: too few
+        self.assertEqual(self.alerts, [])
+
+    def test_read_straddling_a_switch_is_discarded(self):
+        t = self.start_source(0)
+        def read(path, floor=0):
+            self.rec._on_first_data(self.rec.candidates[1])     # switch mid-read
+            return "SJ COL"
+        with patch.object(self.scorebug, "available", return_value=True), \
+                patch.object(self.scorebug, "read_letters", side_effect=read):
+            self.rec._check_score_bug(t)
+        self.assertEqual(self.rec._bug_seen_keys, set())
+        self.assertEqual(self.bug_logs("teams are on screen"), 0)
+
+    def test_repeated_ocr_failure_turns_it_off(self):
+        Fail = self.scorebug.OcrFailed
+        self.run_reads([Fail, Fail, Fail], self.start_source(0))
+        self.assertEqual(self.bug_logs("Tesseract failed 3 times"), 1)
+        with patch.object(self.scorebug, "read_letters") as read:
+            self.rec._check_score_bug(time.time() + 10_000)
+        read.assert_not_called()
+
+    def test_off_without_tesseract(self):
+        t = self.start_source(0)
+        with patch.object(self.scorebug, "available", return_value=False), \
+                patch.object(self.scorebug, "read_letters") as read:
+            for i in range(15):
+                self.rec._check_score_bug(t + 120 * i)
+        read.assert_not_called()
+        self.assertEqual(self.alerts, [])
+        self.assertEqual(self.bug_logs("Score-bug check off"), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

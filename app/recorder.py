@@ -26,7 +26,7 @@ from typing import List, Optional, Callable, Dict, Any, Set, Tuple
 
 from app.check_deps import find_executable
 from app.logging_config import redact_url_secrets
-from app import browser, eventinfo, quality, ytdlp
+from app import browser, eventinfo, quality, scorebug, ytdlp
 from app.probe import DEFAULT_USER_AGENT, is_private_url, probe_stream
 from app.relay import PlaylistRelay
 
@@ -741,6 +741,21 @@ class StreamFailoverRecorder:
             (str(expected_teams[0] or ""), str(expected_teams[1] or ""))
             if expected_teams and len(expected_teams) == 2 else None)
         self._title_alerted = False
+        # Score-bug check (_check_score_bug). State is per source (feed key):
+        # a reconnect to the same feed keeps its window. `_bug_gen` changes
+        # with the source, so a read that straddles a switch is discarded.
+        self._bug_lock = threading.Lock()
+        self._bug_words: Optional[frozenset] = None
+        self._bug_key = ""
+        self._bug_gen = 0
+        self._bug_since: Optional[float] = None
+        self._bug_floor = 0
+        self._bug_reads = 0
+        self._bug_next = 0.0
+        self._bug_seen_keys: Set[str] = set()
+        self._bug_alerted: Set[str] = set()
+        self._bug_failures = 0
+        self._bug_off = False
         # Per-URL header overrides from the dashboard's "advanced" fields, keyed
         # by URL rather than position so an empty backup slot cannot shift them
         # onto the wrong candidate.
@@ -1605,6 +1620,12 @@ class StreamFailoverRecorder:
     # Stalls this long or longer are logged (measurement only).
     STALL_LOG_SEC = 8.0
     MONITOR_TICK_SEC = 10.0
+    # Score-bug check: one frame read every 2 min; a source that has shown no
+    # team in 20 min (and at least 4 reads) gets one warning.
+    SCOREBUG_INTERVAL_SEC = 120.0
+    SCOREBUG_WINDOW_SEC = 1200.0
+    SCOREBUG_MIN_READS = 4
+    SCOREBUG_MAX_FAILURES = 3
     LOSS_BURST_COUNT = 3
     LOSS_BURST_WINDOW_SEC = 300.0
     ALERT_INTERVAL_SEC = 900.0
@@ -1787,6 +1808,79 @@ class StreamFailoverRecorder:
                 self.candidates[here].max_kbps = None
         self._stepped_from = self._stepped_to = None
 
+    def _check_score_bug(self, now: float) -> None:
+        """Warn when the source being recorded has not shown either team on
+        screen for SCOREBUG_WINDOW_SEC (app/scorebug.py).
+
+        A warning only, like the page-title check: it never changes what is
+        recorded. Ads, replays and intermissions have no score bug, so a
+        source that has shown the teams once is not read again, and one that
+        has not gets one log line and one notification per recording. A long
+        pre-game show can trip it; the text says so. Off when Tesseract is
+        missing or keeps failing, the teams are unknown, or the session is a
+        rebroadcast channel. Runs on the monitor thread: a read is bounded by
+        scorebug.BUDGET_SEC.
+        """
+        if (self._bug_off or self.status != "recording" or self.is_rebroadcast
+                or not self.expected_teams or self._stop_event.is_set()):
+            return
+        with self._bug_lock:
+            key, gen, since, floor = self._bug_key, self._bug_gen, self._bug_since, self._bug_floor
+            if since is None or key in self._bug_seen_keys or now < self._bug_next:
+                return
+            self._bug_next = now + self.SCOREBUG_INTERVAL_SEC
+        if self._bug_words is None:
+            try:
+                self._bug_words = scorebug.team_words(*self.expected_teams)
+            except Exception:
+                self._bug_words = frozenset()
+        if not self._bug_words or not scorebug.available():
+            self._bug_off = True
+            why = ("the teams are not in the team list" if not self._bug_words
+                   else "Tesseract is not installed")
+            self._log(f"Score-bug check off for this recording: {why}.")
+            return
+        if not 0 <= self.current_candidate_index < len(self.candidates):
+            return
+        name = self.candidates[self.current_candidate_index].name
+        try:
+            text = scorebug.read_letters(str(self.output_filepath), floor)
+        except scorebug.OcrFailed:
+            self._bug_failures += 1
+            if self._bug_failures >= self.SCOREBUG_MAX_FAILURES:
+                self._bug_off = True
+                self._log("Score-bug check off for this recording: Tesseract failed "
+                          f"{self._bug_failures} times in a row.", "WARN")
+            return
+        self._bug_failures = 0
+        if text is None:
+            return
+        seen = scorebug.matches(text, self._bug_words)
+        alert = False
+        with self._bug_lock:
+            if gen != self._bug_gen:
+                return          # the source changed during the read
+            self._bug_reads += 1
+            if seen:
+                self._bug_seen_keys.add(key)
+            elif (self._bug_reads >= self.SCOREBUG_MIN_READS
+                    and now - since >= self.SCOREBUG_WINDOW_SEC
+                    and key not in self._bug_alerted):
+                self._bug_alerted.add(key)
+                alert = True
+        if seen:
+            self._log(f"{name}: the teams are on screen (score bug shows {', '.join(sorted(seen))}).")
+        elif alert:
+            game = " vs ".join(t for t in self.expected_teams if t)
+            minutes = int(self.SCOREBUG_WINDOW_SEC // 60)
+            self._log(f"{name}: no score bug naming {game} in {minutes} min. It may be "
+                      "another programme on the same channel (or a long pre-game show); "
+                      "check it and press Wrong game if it is.", "WARN")
+            self._alert("PVArr — The teams are not on screen",
+                        f"{name} has not shown {game} on screen for {minutes} "
+                        "minutes. It may be another programme on that channel. Check the "
+                        "recording and mark it Wrong game if it is.")
+
     def _alert(self, title: str, body: str) -> None:
         if self.on_alert_callback:
             try:
@@ -1855,7 +1949,8 @@ class StreamFailoverRecorder:
     def _monitor_loop(self) -> None:
         """Side thread for the life of the recording: samples the write rate,
         watches for bursts of lost segments, and probes the backups now and
-        then so a failover goes to one that answers. Starts no processes."""
+        then so a failover goes to one that answers. Its only children are the
+        score-bug check's short FFmpeg/Tesseract runs (bounded, under nice)."""
         next_standby = time.time() + self.STANDBY_INTERVAL_SEC / 3
         failed_logged = False
         while self.is_running and not self._stop_event.wait(self.MONITOR_TICK_SEC):
@@ -1868,6 +1963,9 @@ class StreamFailoverRecorder:
                 # Before the standby checks, which block on the network: it
                 # uses their cached results.
                 self._check_step(now)
+                # Before the standby checks too: a few seconds of local CPU,
+                # where they wait on the network.
+                self._check_score_bug(now)
                 if len(self.candidates) > 1 and now >= next_standby:
                     next_standby = now + self.STANDBY_INTERVAL_SEC
                     for i in range(len(self.candidates)):
@@ -1896,6 +1994,20 @@ class StreamFailoverRecorder:
 
     def _on_first_data(self, candidate: CandidateStream) -> None:
         """An attempt delivered its first bytes: this stream really plays."""
+        # A new source (not a reconnect to the same one): the score-bug
+        # window starts over, reading only what this source wrote.
+        key = self._candidate_key(candidate) or candidate.url
+        with self._bug_lock:
+            if key != self._bug_key:
+                self._bug_key = key
+                self._bug_gen += 1
+                self._bug_since = time.time()
+                self._bug_reads = 0
+                self._bug_next = self._bug_since + 30.0
+                try:
+                    self._bug_floor = self.output_filepath.stat().st_size
+                except OSError:
+                    self._bug_floor = 0
         event = quality.event_number(candidate.m3u8_url)
         if event and event[0] not in self._event_anchor and not self.is_wrong_source(candidate):
             self._event_anchor[event[0]] = event[1]
