@@ -85,6 +85,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   start-up; the "when it applies" note per setting matches when each is read (commercial settings at a
   recording's finish, resume limits at a restart).
 - Settings tab released in v0.21.0 (2026-11-28).
+- [COMPLETED] The tab bar now stays pinned under the header while the page scrolls (2026-11-28; unreleased).
 - [PENDING] **Decide: Host-header check (DNS rebinding).** Raised in the settings review: a web page the
   operator visits can rebind its hostname to the PVArr host and become same-origin. Every route was already
   reachable that way; the Settings tab is the first whose change lasts (e.g. commercial `cut` with no original
