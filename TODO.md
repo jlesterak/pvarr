@@ -70,6 +70,25 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   ffprobe call now accepts segment formats only, and the base/anchor link patterns
   are bounded (an unclosed tag made a padded page take minutes to parse).
 
+## Score-bug check (planned 2026-11-28)
+- Symptom: a hockey recording spent about 40 min on a regional network's channel while
+  that channel aired other programmes (a card game, then a boxing replay). Every link
+  relayed the same channel, including one whose playlist path carried the game's event
+  id, so the event-number rule and the page-title check had nothing to catch. The
+  game was on a partner channel; the sponsor found it by looking and pressed Wrong game.
+- Rejected: an "ice on screen" colour check. On frames sampled from that file, hockey
+  read 0.50 but 3 of 21 non-hockey frames (bright ads) read 0.42-0.52.
+- [PENDING] **Plan:** warn-only check in the monitor thread. Every 2 min, decode one
+  frame from the tail of the recording's own file and OCR the top and bottom strips,
+  **letters only** (digits are never read, so no score or clock), and look for the two
+  teams' codes (`tags.team_spellings`). No code for 10 min on a source → log line plus
+  one notification per source. Off when Tesseract is missing or the teams are unknown.
+  Adds `tesseract-ocr` to the image.
+  Order: (1) go/no-go on frames from that file in a throwaway container: a code read
+  in ≥60% of in-play frames and 0 hits on the other programmes; (2) design review;
+  (3) build + tests; (4) offline replay of that file, then one live game. Failing over
+  by itself is a later decision, on evidence.
+
 ## Settings tab (2026-11-28)
 - [COMPLETED] Sponsor request: the knobs tuned most often belong on the dashboard, not in `.env` plus a
   restart. `app/settings.py` keeps 11 of them (recording floor and cap, resume limits, preferred channels,
