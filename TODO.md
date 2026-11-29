@@ -116,6 +116,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   - Image: `tesseract-ocr` pulls its English and OSD data and leptonica, an estimated
     15-20 MB compressed; measure at the next image build.
 - Released in v0.22.0 (2026-11-28).
+- First live read (2026-11-28, pop-os on v0.22.0): a team code seen within minutes of play resuming after the restart.
 - [PENDING] **Field proof:** the first live games on the new image. Expect "the teams
   are on screen" within minutes of puck drop and no false warning; note any pre-game
   show long enough to trip it. Hockey only proven so far; football/basketball bugs untested.
