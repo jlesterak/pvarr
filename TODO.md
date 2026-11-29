@@ -69,6 +69,26 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   ffprobe call now accepts segment formats only, and the base/anchor link patterns
   are bounded (an unclosed tag made a padded page take minutes to parse).
 
+## Settings tab (2026-11-28)
+- [COMPLETED] Sponsor request: the knobs tuned most often belong on the dashboard, not in `.env` plus a
+  restart. `app/settings.py` keeps 11 of them (recording floor and cap, resume limits, preferred channels,
+  ranking, sidecar and FlareSolverr timeouts, commercial detection) in `config/settings.json` and puts a
+  saved value into the environment, where every reader already looks at the time of use: no reader changed,
+  no restart. A saved value wins over `.env` (sponsor's choice); reset restores the start-up value. Paths,
+  ports, the tuner id and notification links (tokens, no login) are deliberately not settable. Proven by
+  `TestSettings` (5 tests: round trip across a restart, reset to `.env` and to unset, all-or-nothing
+  refusal with nothing written, corrupt, foreign or wrong-shaped file ignored, routes) and a dev-instance
+  run: a 1000 GB floor saved on the page refused the next start at once, a fresh process loaded the saved
+  values, and the tab saved, refused an out-of-range value inline and reset in headless Chrome.
+  Design review fixes: a hand-edited `settings.json` of the wrong shape is set aside instead of stopping
+  start-up; the "when it applies" note per setting matches when each is read (commercial settings at a
+  recording's finish, resume limits at a restart).
+- [PENDING] **Decide: Host-header check (DNS rebinding).** Raised in the settings review: a web page the
+  operator visits can rebind its hostname to the PVArr host and become same-origin. Every route was already
+  reachable that way; the Settings tab is the first whose change lasts (e.g. commercial `cut` with no original
+  kept). Option: Starlette `TrustedHostMiddleware` with allowed hosts from an env var. Risk: a wrong list
+  locks out Plex/Emby tuner fetches. Fits with the "Authentication: accepted risk" decision above; sponsor call.
+
 ## Roadmap to v1.0 (sponsor-approved 2026-11-09; replaces the 2026-11-05 roadmap)
 Re-ranked after five game nights, three daily link checks and three measurement
 nights for the browser sidecar. What they showed:

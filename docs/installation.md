@@ -67,6 +67,8 @@ curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8999/
 
 All configuration is environment-based; recordings are configured per-job from the dashboard or the API.
 
+The dashboard's **Settings** tab can change these without a restart: `PVARR_MIN_FREE_GB`, `PVARR_MAX_HOURS`, `PVARR_MAX_RESUME_ATTEMPTS`, `PVARR_MAX_RESUME_GAP`, `PVARR_PREFERRED_CHANNELS`, `PVARR_RANK_STREAMS`, `PVARR_BROWSER_TIMEOUT`, `PVARR_FLARESOLVERR_TIMEOUT`, `PVARR_COMSKIP`, `PVARR_COMSKIP_MODE` and `PVARR_COMSKIP_KEEP_ORIGINAL`. A value saved there is kept in `/config/settings.json` and wins over the environment; the tab shows where each value comes from (`set here`, `from .env`, `default`), and **Reset** goes back to the environment's value or the default. The free-space floor and the recording cap are taken when a recording starts, so a change applies from the next one; the commercial settings are read when a recording finishes, so they also apply to one running now; the two resume limits are only used when PVArr restarts. Everything else (paths, ports, the tuner id, notification links, which carry tokens) stays in the environment only.
+
 | Variable | Default | Purpose |
 |---|---|---|
 | `TZ` | `Etc/UTC` | Your timezone, e.g. `America/Denver`. Recording filenames are dated in local time, so without it an evening recording on a UTC container gets the next day's date. Set in `.env`; `docker-compose.yml` passes it through. |

@@ -10694,6 +10694,91 @@ class TestChannelPreference(unittest.TestCase):
         self.assertFalse(one[0]["soft"])
 
 
+from app import settings as settings_mod  # noqa: E402
+
+
+class TestSettings(unittest.TestCase):
+    """The Settings tab's store: a saved value wins over .env, reset puts it
+    back, and nothing invalid is ever written or applied."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pvarr-settings-")
+        self.path = Path(self.tmp) / "settings.json"
+        self._env = patch.dict(os.environ, {"PVARR_MIN_FREE_GB": "7"})
+        self._env.start()
+        os.environ.pop("PVARR_MAX_HOURS", None)
+
+    def tearDown(self):
+        self._env.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_a_saved_value_wins_survives_a_restart_and_reset_restores_env(self):
+        from app import server
+        store = settings_mod.SettingsStore(self.path)
+        self.assertEqual(store.update({"PVARR_MIN_FREE_GB": "12.5", "PVARR_COMSKIP": True}), {})
+        self.assertEqual(server._min_free_gb(), 12.5)          # no restart needed
+        self.assertEqual(os.environ["PVARR_COMSKIP"], "1")
+        os.environ["PVARR_MIN_FREE_GB"] = "7"                  # a fresh process: .env again
+        again = settings_mod.SettingsStore(self.path)
+        again.apply_saved()
+        self.assertEqual(server._min_free_gb(), 12.5)
+        rows = {r["key"]: r for r in again.describe()["settings"]}
+        self.assertEqual(rows["PVARR_MIN_FREE_GB"]["source"], "page")
+        self.assertIs(rows["PVARR_COMSKIP"]["value"], True)
+        self.assertTrue(again.reset("PVARR_MIN_FREE_GB"))
+        self.assertEqual(os.environ["PVARR_MIN_FREE_GB"], "7")
+        self.assertEqual({r["key"]: r for r in again.describe()["settings"]}["PVARR_MIN_FREE_GB"]["source"], "env")
+        again.reset("PVARR_COMSKIP")
+
+    def test_reset_of_a_setting_not_in_env_unsets_it(self):
+        store = settings_mod.SettingsStore(self.path)
+        store.update({"PVARR_MAX_HOURS": 3})
+        self.assertEqual(os.environ["PVARR_MAX_HOURS"], "3")
+        store.reset("PVARR_MAX_HOURS")
+        self.assertNotIn("PVARR_MAX_HOURS", os.environ)
+
+    def test_one_bad_value_refuses_the_lot_and_writes_nothing(self):
+        store = settings_mod.SettingsStore(self.path)
+        for bad in ({"PVARR_MIN_FREE_GB": "-1"}, {"PVARR_MIN_FREE_GB": "nan"},
+                    {"PVARR_MAX_RESUME_ATTEMPTS": "2.5"}, {"PVARR_COMSKIP_MODE": "delete"},
+                    {"PVARR_PREFERRED_CHANNELS": "a\x1bb"}, {"PVARR_RECORDINGS_DIR": "/etc"},
+                    {"PVARR_COMSKIP": "maybe"}):
+            errors = store.update(dict(bad, PVARR_MAX_HOURS="2"))
+            self.assertTrue(errors, bad)
+            self.assertNotIn("PVARR_MAX_HOURS", os.environ)
+        self.assertFalse(self.path.exists())
+        self.assertEqual(os.environ["PVARR_MIN_FREE_GB"], "7")
+
+    def test_a_corrupt_or_foreign_file_is_ignored(self):
+        self.path.write_text("{not json")
+        self.assertEqual(settings_mod.SettingsStore(self.path).saved, {})
+        self.path.write_text(json.dumps({"schema": 1, "settings": {
+            "PVARR_MIN_FREE_GB": "9999", "PVARR_RECORDINGS_DIR": "/etc", "PVARR_MAX_HOURS": "4"}}))
+        self.assertEqual(settings_mod.SettingsStore(self.path).saved, {"PVARR_MAX_HOURS": "4"})
+        # A hand-edited file of the wrong shape must not stop PVArr starting.
+        self.path.write_text(json.dumps({"schema": 1, "settings": ["x"]}))
+        self.assertEqual(settings_mod.SettingsStore(self.path).saved, {})
+        self.assertTrue(self.path.with_suffix(".json.bak").exists())
+
+    def test_routes(self):
+        from fastapi.testclient import TestClient
+        from app import server
+        store = settings_mod.SettingsStore(self.path)
+        with patch.object(server, "settings_store", store):
+            client = TestClient(server.app)
+            self.assertEqual(client.get("/api/settings").status_code, 200)
+            bad = client.put("/api/settings", json={"PVARR_MAX_HOURS": "99"})
+            self.assertEqual(bad.status_code, 400)
+            self.assertIn("PVARR_MAX_HOURS", bad.json()["detail"]["errors"])
+            self.assertEqual(client.put("/api/settings", content=b"[",
+                                        headers={"Content-Type": "application/json"}).status_code, 400)
+            ok = client.put("/api/settings", json={"PVARR_MAX_HOURS": "8"})
+            self.assertEqual(ok.status_code, 200)
+            self.assertEqual(client.delete("/api/settings/PVARR_MAX_HOURS").status_code, 200)
+            self.assertEqual(client.delete("/api/settings/PVARR_NOPE").status_code, 404)
+        self.assertNotIn("PVARR_MAX_HOURS", os.environ)
+
+
 class TestListPages(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="pvarr-test-")

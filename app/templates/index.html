@@ -152,6 +152,9 @@
       <button @click="activeTab = 'stats'; fetchAdStats()" :class="activeTab === 'stats' ? 'text-arr-accent border-b-2 border-arr-brass pb-1 font-semibold' : 'hover:text-slate-200 pb-1'">
         Ad Stats
       </button>
+      <button @click="activeTab = 'settings'; fetchSettings()" :class="activeTab === 'settings' ? 'text-arr-accent border-b-2 border-arr-brass pb-1 font-semibold' : 'hover:text-slate-200 pb-1'">
+        Settings
+      </button>
     </div>
   </div>
 
@@ -619,6 +622,65 @@
       </template>
     </div>
 
+    <div x-show="activeTab === 'settings'" class="space-y-4" style="display: none;">
+      <p class="text-xs text-slate-500">Changes take effect at once, no restart. A value saved here wins over
+        <span class="font-mono">.env</span>; <em>Reset</em> goes back to it. Paths, ports and notification
+        links stay in <span class="font-mono">.env</span>.</p>
+      <p x-show="settingsData && !settingsData.persistent" class="text-xs text-amber-400">
+        The config folder is not writable: changes last until the next restart.</p>
+      <template x-for="group in settingsGroups()" :key="group">
+        <div class="arr-card rounded-xl border border-slate-800 p-5 space-y-4">
+          <h3 class="text-sm font-semibold text-slate-200" x-text="group"></h3>
+          <template x-for="s in settingsIn(group)" :key="s.key">
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-start">
+              <div>
+                <label class="text-sm text-slate-300" :for="'set-' + s.key" x-text="s.label"></label>
+                <div class="text-[11px] font-mono text-slate-600" x-text="s.key"></div>
+              </div>
+              <div>
+                <template x-if="s.type === 'bool'">
+                  <input type="checkbox" :id="'set-' + s.key" x-model="settingsEdits[s.key]"
+                         class="w-4 h-4 rounded border-slate-700 bg-slate-900 text-arr-brass">
+                </template>
+                <template x-if="s.type === 'choice'">
+                  <select :id="'set-' + s.key" x-model="settingsEdits[s.key]"
+                          class="px-2 py-1.5 rounded text-sm arr-input text-slate-200">
+                    <template x-for="c in s.choices" :key="c"><option :value="c" x-text="c"></option></template>
+                  </select>
+                </template>
+                <template x-if="s.type === 'int' || s.type === 'float'">
+                  <input type="number" :id="'set-' + s.key" x-model="settingsEdits[s.key]"
+                         :min="s.min" :max="s.max" :step="s.type === 'int' ? 1 : 'any'"
+                         class="w-32 px-2 py-1.5 rounded text-sm arr-input text-slate-200">
+                </template>
+                <template x-if="s.type === 'text'">
+                  <input type="text" :id="'set-' + s.key" x-model="settingsEdits[s.key]" maxlength="300"
+                         class="w-full px-2 py-1.5 rounded text-sm arr-input text-slate-200">
+                </template>
+                <p x-show="settingsErrors[s.key]" class="text-xs text-rose-400" x-text="settingsErrors[s.key]"></p>
+              </div>
+              <div class="text-[11px] text-slate-500 space-y-1">
+                <p x-text="s.help"></p>
+                <p>
+                  <span class="px-1.5 py-0.5 rounded bg-slate-800"
+                        :class="s.source === 'page' ? 'text-arr-accent' : 'text-slate-400'"
+                        x-text="s.source === 'page' ? 'set here' : (s.source === 'env' ? 'from .env' : 'default')"></span>
+                  <span x-show="s.applies !== 'now'" class="text-slate-500" x-text="s.applies"></span>
+                  <button x-show="s.source === 'page'" @click="resetSetting(s.key)"
+                          class="text-slate-400 hover:text-arr-accent underline">Reset</button>
+                </p>
+              </div>
+            </div>
+          </template>
+        </div>
+      </template>
+      <div class="flex items-center gap-3">
+        <button @click="saveSettings()" :disabled="!settingsChanged()"
+                class="px-4 py-2 rounded text-sm font-semibold bg-arr-brass text-slate-900 disabled:opacity-40">Save</button>
+        <span class="text-xs" :class="settingsOk ? 'text-emerald-400' : 'text-rose-400'" x-text="settingsMsg"></span>
+      </div>
+    </div>
+
     <div x-show="activeTab === 'stats'" class="space-y-4" style="display: none;">
       <template x-if="!adStats || adStats.total.count === 0">
         <div class="arr-card rounded-xl border border-slate-800 px-6 py-8 text-center text-slate-500 text-sm">
@@ -1002,6 +1064,11 @@
     function dashboardApp() {
       return {
         activeTab: 'active',
+        settingsData: null,
+        settingsEdits: {},
+        settingsErrors: {},
+        settingsMsg: '',
+        settingsOk: true,
         openNewModal: false,
         activeSessions: [],
         postProcessing: [],
@@ -1524,6 +1591,85 @@
             eventSource.close();
             delete this.sseConnections[sessionId];
           };
+        },
+
+        loadSettings(data) {
+          this.settingsData = data;
+          const edits = {};
+          for (const s of data.settings) edits[s.key] = s.value;
+          this.settingsEdits = edits;
+          this.settingsErrors = {};
+        },
+
+        async fetchSettings() {
+          try {
+            const res = await fetch('/api/settings');
+            if (res.ok) this.loadSettings(await res.json());
+          } catch (e) {
+            console.error('Settings error:', e);
+          }
+        },
+
+        settingsGroups() {
+          const seen = [];
+          for (const s of (this.settingsData ? this.settingsData.settings : [])) {
+            if (!seen.includes(s.group)) seen.push(s.group);
+          }
+          return seen;
+        },
+
+        settingsIn(group) {
+          return (this.settingsData ? this.settingsData.settings : []).filter(s => s.group === group);
+        },
+
+        settingsDiff() {
+          const out = {};
+          for (const s of (this.settingsData ? this.settingsData.settings : [])) {
+            const now = this.settingsEdits[s.key];
+            if (String(now) !== String(s.value)) out[s.key] = now;
+          }
+          return out;
+        },
+
+        settingsChanged() {
+          return Object.keys(this.settingsDiff()).length > 0;
+        },
+
+        async saveSettings() {
+          const changes = this.settingsDiff();
+          if (!Object.keys(changes).length) return;
+          try {
+            const res = await fetch('/api/settings', {
+              method: 'PUT', headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify(changes),
+            });
+            const data = await res.json();
+            if (res.ok) {
+              this.loadSettings(data);
+              this.settingsOk = true;
+              this.settingsMsg = 'Saved.';
+            } else {
+              this.settingsErrors = (data.detail && data.detail.errors) || {};
+              this.settingsOk = false;
+              this.settingsMsg = 'Nothing saved: fix the marked values.';
+            }
+          } catch (e) {
+            this.settingsOk = false;
+            this.settingsMsg = 'Could not reach PVArr.';
+          }
+        },
+
+        async resetSetting(key) {
+          try {
+            const res = await fetch('/api/settings/' + encodeURIComponent(key), {method: 'DELETE'});
+            if (res.ok) {
+              this.loadSettings(await res.json());
+              this.settingsOk = true;
+              this.settingsMsg = 'Reset.';
+            }
+          } catch (e) {
+            console.error('Settings reset error:', e);
+          }
         },
 
         async fetchAdStats() {

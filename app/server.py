@@ -34,6 +34,7 @@ from app.probe import probe_stream
 from app import probe
 from app import tags
 from app import aggregator
+from app import settings
 from app.naming import (
     recording_item,
     StorageManager,
@@ -129,6 +130,10 @@ notifier = NotificationManager()
 session_store = SessionStore()
 schedule_store = ScheduleStore()
 list_page_store = eventlists.ListPageStore()
+# Settings saved on the dashboard go into the environment before anything
+# reads them (app/settings.py).
+settings_store = settings.SettingsStore()
+settings_store.apply_saved()
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -1754,6 +1759,35 @@ async def add_event_list(url: str = Form(...), name: Optional[str] = Form(None))
     except OverflowError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
     return {"page": page, "persistent": list_page_store.enabled}
+
+
+@app.get("/api/settings")
+async def get_settings():
+    """The settings the Settings tab can change, with each value's source
+    (`page`, `env` or `default`)."""
+    return settings_store.describe()
+
+
+@app.put("/api/settings")
+async def put_settings(request: Request):
+    """Change settings: a JSON object of {PVARR_KEY: value}. All or nothing:
+    one invalid value refuses the lot (400, per-key messages)."""
+    try:
+        changes = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Expected a JSON object")
+    errors = settings_store.update(changes)
+    if errors:
+        raise HTTPException(status_code=400, detail={"errors": errors})
+    return settings_store.describe()
+
+
+@app.delete("/api/settings/{key}")
+async def reset_setting(key: str):
+    """Back to the value from .env, or the built-in default."""
+    if not settings_store.reset(key):
+        raise HTTPException(status_code=404, detail="No such setting")
+    return settings_store.describe()
 
 
 @app.delete("/api/event-lists/{page_id}")
