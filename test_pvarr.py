@@ -10864,6 +10864,251 @@ class TestListPageRoutes(ServerTestCase):
         self.assertEqual(self.client.post("/api/event-lists", data={"url": "https://list.example/x"}).status_code, 409)
 
 
+from app import follows  # noqa: E402
+
+
+def _game(team_a="Colorado Avalanche", team_b="Dallas Stars", start=None, sport="NHL",
+          url="https://list.example/game/1", known=True, hours=3.0):
+    return {"url": url, "sport": sport, "league_known": known, "team_a": team_a, "team_b": team_b,
+            "start_at": start, "end_at": start + hours * 3600 if start else None,
+            "duration_hours": hours, "live": False, "status": ""}
+
+
+class TestFollows(unittest.TestCase):
+    """Followed teams: which listed games are scheduled, and only once."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pvarr-test-")
+        self.path = Path(self.tmp) / "follows.json"
+        self.now = 1_800_000_000.0
+        self.avs = [{"league": "NHL", "team": "Colorado Avalanche"}]
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def pick(self, events, jobs=(), claimed=None, follows_=None, keep=1800.0, limit=15):
+        return follows.pick(events, follows_ or self.avs, list(jobs), claimed or [], self.now, keep,
+                            limit=limit)
+
+    def test_followed_team_is_picked_with_the_lead_and_keep_after(self):
+        start = self.now + 3600
+        [g] = self.pick([_game(team_a="Dallas Stars", team_b="colorado avalanche", start=start)])
+        self.assertEqual(g["start"], start - 300)
+        self.assertEqual(g["end"], start + 3 * 3600 + 1800)
+
+    def test_other_teams_other_leagues_untimed_and_far_games_are_not(self):
+        start = self.now + 3600
+        events = [_game(team_a="Boston Bruins", start=start),           # wrong team
+                  _game(team_a="Dallas Stars", team_b="Boston Bruins", start=start),
+                  _game(sport="NCAAH", start=start),                    # same name, other league
+                  _game(known=False, start=start),                      # league only guessed
+                  _game(start=None),                                    # no time listed
+                  _game(start=self.now + 3 * 86400),                    # beyond the horizon
+                  _game(start=self.now - 5 * 3600)]                     # already over
+        self.assertEqual(self.pick(events), [])
+
+    def test_a_game_on_now_starts_now(self):
+        [g] = self.pick([_game(start=self.now - 600)])
+        self.assertEqual(g["start"], self.now)
+
+    def test_claimed_game_is_not_picked_again_after_a_cancel_or_a_time_shift(self):
+        ev = _game(start=self.now + 3600)
+        [g] = self.pick([ev])
+        store = follows.FollowStore(self.path)
+        store.claim(g, self.now)
+        store.save()
+        # No job left (cancelled, or started and gone from the list); the same
+        # game listed by another page, moved by a few hours (across midnight
+        # UTC), or with the teams swapped is still that game.
+        claimed = follows.FollowStore(self.path).claimed
+        for again in (dict(ev, url="https://other.example/g"),
+                      dict(ev, start_at=ev["start_at"] + 4 * 3600),
+                      dict(ev, team_a=ev["team_b"], team_b=ev["team_a"])):
+            self.assertEqual(self.pick([again], claimed=claimed), [])
+        # The next day's game is a new one.
+        self.assertEqual(len(self.pick([dict(ev, start_at=ev["start_at"] + 30 * 3600)], claimed=claimed)), 1)
+
+    def test_old_claims_are_forgotten_and_bad_ones_dropped_on_load(self):
+        store = follows.FollowStore(self.path)
+        store.claim({"followed": ["old"], "start_at": self.now - 3 * 86400, "end": self.now - 2 * 86400},
+                    self.now)
+        store.claim({"followed": ["new"], "start_at": self.now + 600, "end": self.now + 3600}, self.now)
+        self.assertEqual([c["team"] for c in store.claimed], ["new"])
+        self.path.write_text(json.dumps({"schema": 1, "teams": [], "claimed": [
+            {"team": "x", "start": float("nan"), "until": 1e18}, {"team": 5, "start": 1, "until": 2},
+            {"team": "y", "start": time.time(), "until": time.time() + 60}]}))
+        self.assertEqual([c["team"] for c in follows.FollowStore(self.path).claimed], ["y"])
+
+    def test_a_page_listing_a_team_against_many_opponents_yields_one_game(self):
+        start = self.now + 3600
+        flood = [_game(team_b=f"Made Up {chr(65 + i)} Club", start=start + i * 60,
+                       url=f"https://list.example/g{i}") for i in range(20)]
+        self.assertEqual(len(self.pick(flood)), 1)
+
+    def test_page_written_opponent_names_are_cleaned_and_known_ones_kept(self):
+        [g] = self.pick([_game(team_b="Bad <b>Team</b> 3-1 see http://x.example/" + "y" * 200,
+                               start=self.now + 3600)])
+        self.assertEqual(g["team_a"], "Colorado Avalanche")
+        self.assertNotRegex(g["team_b"], r"[0-9<>:/]")
+        self.assertLessEqual(len(g["team_b"]), follows.MAX_NAME)
+        self.assertEqual(follows.clean_name("123"), "Opponent")
+
+    def test_the_per_pass_limit_and_a_broken_event(self):
+        both = [{"league": "NHL", "team": "Colorado Avalanche"}, {"league": "NHL", "team": "Boston Bruins"}]
+        start = self.now + 3600
+        events = [dict(_game(start=start), start_at="soon"), _game(start=start),
+                  _game(team_a="Boston Bruins", team_b="Dallas Stars", start=start, url="https://l.example/2")]
+        self.assertEqual(len(self.pick(events, follows_=both)), 2)
+        self.assertEqual(len(self.pick(events, follows_=both, limit=1)), 1)
+
+    def test_a_schedule_made_by_hand_wins(self):
+        start = self.now + 3600
+        by_url = {"agg_url": "https://list.example/game/1/", "team_a": "x", "team_b": "y",
+                  "start_at": 0, "end_time": 1}   # same link, other teams, long over
+        by_teams = {"agg_url": "https://other.example/e", "team_a": "Dallas Stars",
+                    "team_b": "Colorado Avalanche", "start_at": start - 900, "end_time": start + 3 * 3600}
+        self.assertEqual(len(self.pick([_game(start=start)], jobs=[by_url])), 1)  # other teams: not this game
+        self.assertEqual(self.pick([_game(start=start)], jobs=[by_teams]), [])
+        yesterday = dict(by_teams, start_at=start - 86400, end_time=start - 86400 + 3600)
+        self.assertEqual(len(self.pick([_game(start=start)], jobs=[yesterday])), 1)
+
+    def test_one_game_listed_twice_in_one_pass_is_picked_once(self):
+        start = self.now + 3600
+        got = self.pick([_game(start=start), _game(start=start, url="https://list.example/game/1b")])
+        self.assertEqual(len(got), 1)
+
+    def test_store_canonical_names_cap_persist_and_bad_files(self):
+        store = follows.FollowStore(self.path)
+        entry = store.add("NHL", "colorado avalanche")
+        self.assertEqual(entry["team"], "Colorado Avalanche")
+        self.assertEqual(store.add("NHL", "Colorado Avalanche")["id"], entry["id"])
+        for bad in (("NFL", "Colorado Avalanche"), ("NHL", "Nobody FC"), ("", "")):
+            with self.assertRaises(ValueError):
+                store.add(*bad)
+        self.assertEqual(oct(self.path.stat().st_mode & 0o777), "0o600")
+        self.assertEqual([t["team"] for t in follows.FollowStore(self.path).all()], ["Colorado Avalanche"])
+        with patch.object(follows, "MAX_FOLLOWS", 1):
+            with self.assertRaises(OverflowError):
+                store.add("NHL", "Dallas Stars")
+        self.path.write_text("{not json")
+        self.assertEqual(follows.FollowStore(self.path).all(), [])
+        self.path.write_text(json.dumps({"schema": 99, "teams": []}))
+        self.assertEqual(follows.FollowStore(self.path).all(), [])
+        self.assertTrue(self.path.with_suffix(".json.bak").exists())
+
+    def test_keep_after_setting_is_bounded(self):
+        with patch.dict(os.environ, {"PVARR_FOLLOW_KEEP_MIN": "45"}):
+            self.assertEqual(follows.keep_after_sec(), 2700)
+        with patch.dict(os.environ, {"PVARR_FOLLOW_KEEP_MIN": "junk"}):
+            self.assertEqual(follows.keep_after_sec(), 1800)
+        with patch.dict(os.environ, {"PVARR_FOLLOW_KEEP_MIN": "999"}):
+            self.assertEqual(follows.keep_after_sec(), 7200)
+
+
+class TestFollowPass(ScheduleServerTestCase):
+    """One pass of the server loop with the page reader stubbed."""
+
+    def setUp(self):
+        super().setUp()
+        self.follows = follows.FollowStore(Path(self.tmp) / "follows.json")
+        self.lists = eventlists.ListPageStore(Path(self.tmp) / "event-lists.json")
+        self._patches = [patch.object(self.server, "follow_store", self.follows),
+                         patch.object(self.server, "list_page_store", self.lists)]
+        for p in self._patches:
+            p.start()
+        self.follows.add("NHL", "Colorado Avalanche")
+        self.lists.add("https://list.example/nhl", "NHL")
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+        super().tearDown()
+
+    def run_pass(self, events):
+        import asyncio
+        reader = MagicMock(return_value={"ok": True, "events": events})
+        with patch.object(self.server.aggregator, "read_event", reader):
+            made = asyncio.run(self.server._follow_pass())
+        return made, reader
+
+    def test_a_pass_schedules_a_followed_game_once_and_notifies(self):
+        start = time.time() + 2 * 3600
+        made, reader = self.run_pass([_game(start=start), _game(team_a="Boston Bruins", start=start)])
+        self.assertEqual(made, 1)
+        self.assertEqual(reader.call_args.args[0], "https://list.example/nhl")
+        [job] = self.store.all()
+        self.assertTrue(job["followed"])
+        self.assertEqual(job["agg_url"], "https://list.example/game/1")
+        self.assertAlmostEqual(job["start_at"], start - 300)
+        self.assertAlmostEqual(job["end_time"], start + 3 * 3600 + 1800)
+        self.notifier.send.assert_called_once()
+        # Cancelled by the operator: the next pass does not put it back.
+        self.assertEqual(self.client.delete(f"/api/schedules/{job['id']}").status_code, 200)
+        made, _ = self.run_pass([_game(start=start)])
+        self.assertEqual(made, 0)
+        self.assertEqual(self.store.all(), [])
+
+    def test_a_pass_never_queues_behind_an_event_page_check(self):
+        start = time.time() + 2 * 3600
+        soon = schedules.new_job(start_at=time.time() + 120, end_time=time.time() + 3600,
+                                 agg_url="https://agg.example/e", team_a="A", team_b="B")
+        self.store.add(soon)
+        made, reader = self.run_pass([_game(start=start)])
+        self.assertEqual(made, 0)
+        reader.assert_not_called()
+        self.assertIn("left for the next read", self.server._follow_status["message"])
+
+    def test_no_reads_while_a_recording_runs(self):
+        rec = MagicMock()
+        rec.is_running = True
+        with patch.dict(self.server.active_recorders, {"r1": rec}):
+            made, reader = self.run_pass([_game(start=time.time() + 7200)])
+        self.assertIsNone(made)
+        reader.assert_not_called()
+
+    def test_a_job_retrying_after_a_miss_does_not_hold_up_reads(self):
+        now = time.time()
+        retrying = schedules.new_job(start_at=now - 3600, end_time=now + 7200, attempts=3,
+                                     next_try_at=now + 1200, agg_url="https://agg.example/e",
+                                     team_a="A", team_b="B")
+        self.store.add(retrying)
+        made, reader = self.run_pass([_game(start=now + 2 * 3600)])
+        self.assertEqual(made, 1)
+        reader.assert_called_once()
+
+    def test_a_followed_link_that_turned_private_is_not_checked(self):
+        import asyncio
+        job = schedules.new_job(start_at=time.time() - 5, end_time=time.time() + 3600,
+                                agg_url="https://rebind.example/e", team_a="A", team_b="B", followed=True)
+        self.store.add(job)
+        find = MagicMock()
+        with patch.object(self.server.probe, "is_private_url", return_value=True), \
+             patch.object(self.server.aggregator, "find_streams", find):
+            asyncio.run(self.server._run_schedule(job))
+        find.assert_not_called()
+        self.assertEqual(job["state"], "failed")
+
+    def test_a_full_schedule_list_leaves_the_game_unclaimed(self):
+        start = time.time() + 2 * 3600
+        with patch.object(schedules, "MAX_LIVE_JOBS", 0):
+            made, _ = self.run_pass([_game(start=start)])
+        self.assertEqual((made, self.follows.claimed), (0, []))
+        made, _ = self.run_pass([_game(start=start)])
+        self.assertEqual(made, 1)
+
+    def test_follow_routes(self):
+        r = self.client.post("/api/follows", data={"league": "NHL", "team": "dallas stars"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["team"]["team"], "Dallas Stars")
+        self.assertEqual(self.client.post("/api/follows", data={"league": "NHL", "team": "Nobody"}).status_code, 400)
+        listed = self.client.get("/api/follows").json()
+        self.assertEqual(len(listed["teams"]), 2)
+        self.assertEqual(listed["keep_after_min"], 30)
+        fid = r.json()["team"]["id"]
+        self.assertEqual(self.client.delete(f"/api/follows/{fid}").status_code, 200)
+        self.assertEqual(self.client.delete(f"/api/follows/{fid}").status_code, 404)
+
+
 class TestListingPrivateLinks(unittest.TestCase):
     HTML = ('<a href="https://ev.example/game/1" title="Avalanche - Stars">Avalanche - Stars</a>'
             '<a href="http://192.168.1.5/game/2" title="Oilers - Flames">Oilers - Flames</a>')

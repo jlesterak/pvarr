@@ -60,6 +60,7 @@ from app import library
 from app.sessions import SessionStore, build_record, count_resume, resume_decision
 from app import schedules
 from app import eventlists
+from app import follows
 from app.schedules import ScheduleStore
 from app.logging_config import configure_logging
 
@@ -102,12 +103,15 @@ async def lifespan(app: FastAPI):
     # One-shot schedules. Started after the resume so a schedule that comes
     # due at boot cannot race a resumed session for a proxy port.
     schedule_task = asyncio.create_task(_schedule_loop())
+    follow_task = asyncio.create_task(_follow_loop())
 
     yield
     # Before the recorders: a schedule must not start a new capture while the
     # existing ones are being torn down. A job cancelled mid-search is put
     # back to `waiting` and simply comes due again at the next boot.
     try:
+        follow_task.cancel()
+        await asyncio.gather(follow_task, return_exceptions=True)
         await _stop_scheduler(schedule_task)
     except Exception as exc:
         logger.error("Stopping the scheduler failed: %s", exc)
@@ -130,6 +134,7 @@ notifier = NotificationManager()
 session_store = SessionStore()
 schedule_store = ScheduleStore()
 list_page_store = eventlists.ListPageStore()
+follow_store = follows.FollowStore()
 # Settings saved on the dashboard go into the environment before anything
 # reads them (app/settings.py).
 settings_store = settings.SettingsStore()
@@ -618,6 +623,9 @@ async def aggregate_url(
     # stacked runs (a reloaded tab, a double click) would pile up work. A
     # second request is refused, not queued.
     if _aggregate_lock.locked():
+        if _aggregate_holder == "follow":
+            raise HTTPException(status_code=429, detail=(
+                "Reading the saved pages for followed teams; try again in a minute"))
         if _aggregate_holder == "scheduled":
             raise HTTPException(status_code=429, detail=(
                 "A scheduled recording is checking its event page; try again in a minute"))
@@ -651,6 +659,9 @@ async def event_info(
         if len(value) > 4096:
             raise HTTPException(status_code=400, detail="Field is too long")
     if _aggregate_lock.locked():
+        if _aggregate_holder == "follow":
+            raise HTTPException(status_code=429, detail=(
+                "Reading the saved pages for followed teams; try again in a minute"))
         if _aggregate_holder == "scheduled":
             raise HTTPException(status_code=429, detail=(
                 "A scheduled recording is checking its event page; try again in a minute"))
@@ -1486,7 +1497,9 @@ def _wake_scheduler() -> None:
 
 
 def _schedule_label(job: Dict[str, Any]) -> str:
-    """Operator-typed names only: never a URL, so safe for a notification."""
+    """Team names, never a URL, so safe for a notification. A followed game's
+    names come from a page: canonical when the team list knows them, else
+    cut down by follows.clean_name."""
     teams = " vs ".join(p for p in (job.get("team_a"), job.get("team_b")) if p)
     return teams or job.get("sport") or f"schedule {job.get('id')}"
 
@@ -1668,6 +1681,31 @@ async def create_schedule(
     an immediate start, so a schedule cannot hold anything a start would
     refuse -- and the start re-checks everything when it happens.
     """
+    job = _add_schedule(
+        start_at=start_at, end_time=end_time, agg_url=agg_url, agg_cookie=agg_cookie,
+        agg_user_agent=agg_user_agent, sport=sport, team_a=team_a, team_b=team_b,
+        resolution=resolution, output_dir=output_dir, url_primary=url_primary,
+        url_backup1=url_backup1, url_backup2=url_backup2, freeze_timeout=freeze_timeout,
+        stream_headers=stream_headers, rebroadcast=rebroadcast, channel_name=channel_name)
+    # False when /config is not writable: the job runs, but a restart loses it.
+    # `disk_warning` is set when the volume looks too small for it; the job is
+    # kept all the same (the operator has until the start to make room).
+    return {"status": "success", "schedule": _schedule_view(job, await _disk_warnings()),
+            "persistent": schedule_store.enabled}
+
+
+def _add_schedule(
+    start_at: float, end_time: float, agg_url: Optional[str] = None,
+    agg_cookie: Optional[str] = None, agg_user_agent: Optional[str] = None,
+    sport: str = "Sports", team_a: str = "TeamA", team_b: str = "TeamB",
+    resolution: str = "1080p", output_dir: Optional[str] = None,
+    url_primary: Optional[str] = None, url_backup1: Optional[str] = None,
+    url_backup2: Optional[str] = None, freeze_timeout: int = 15,
+    stream_headers: Optional[str] = None, rebroadcast: bool = False,
+    channel_name: Optional[str] = None, followed: bool = False,
+) -> Dict[str, Any]:
+    """Validate and store one schedule; HTTPException on bad input. Shared by
+    the route and the followed-teams pass, so both obey the same rules."""
     for value in (agg_url, agg_cookie, agg_user_agent, sport, team_a, team_b, resolution,
                   output_dir, url_primary, url_backup1, url_backup2, stream_headers,
                   channel_name):
@@ -1716,17 +1754,13 @@ async def create_schedule(
         sport=str(sport), team_a=str(team_a), team_b=str(team_b),
         resolution=str(resolution), output_dir=str(output_dir or ""),
         freeze_timeout=int(freeze_timeout), rebroadcast=bool(rebroadcast),
-        channel_name=str(channel_name or ""),
+        channel_name=str(channel_name or ""), followed=bool(followed),
     )
     schedule_store.add(job)
-    logger.info("Scheduled %s (%s), window %.0f s from now.", job["id"],
-                _schedule_label(job), start_at - now)
+    logger.info("Scheduled %s (%s)%s, window %.0f s from now.", job["id"],
+                _schedule_label(job), " for a followed team" if followed else "", start_at - now)
     _wake_scheduler()
-    # False when /config is not writable: the job runs, but a restart loses it.
-    # `disk_warning` is set when the volume looks too small for it; the job is
-    # kept all the same (the operator has until the start to make room).
-    return {"status": "success", "schedule": _schedule_view(job, await _disk_warnings()),
-            "persistent": schedule_store.enabled}
+    return job
 
 
 @app.delete("/api/schedules/{schedule_id}")
@@ -1758,7 +1792,180 @@ async def add_event_list(url: str = Form(...), name: Optional[str] = Form(None))
         raise HTTPException(status_code=400, detail=str(exc))
     except OverflowError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
+    _wake_follows()
     return {"page": page, "persistent": list_page_store.enabled}
+
+
+# Followed teams (app/follows.py). The last pass, for the Events tab.
+_follow_wake: Optional[asyncio.Event] = None
+_follow_status: Dict[str, Any] = {"checked_at": None, "scheduled": 0, "message": ""}
+# Scheduled scans and Find come first: a pass leaves a page for the next one
+# when an event-page check is running or a schedule is due this soon.
+FOLLOW_YIELD_SEC = 10 * 60.0
+# A pass stops starting page reads after this long (one read behind a
+# FlareSolverr challenge can take 4 min) and the next pass carries on from
+# the page after the last one read.
+FOLLOW_PASS_BUDGET_SEC = 10 * 60.0
+# While a recording runs, the loop looks again this often (no reads).
+FOLLOW_RECHECK_SEC = 5 * 60.0
+FOLLOW_FIRST_PASS_SEC = 10 * 60.0
+_follow_next = 0                       # index of the page the next pass starts at
+_follow_unreadable: Dict[str, str] = {}   # page id -> last reason, logged on change
+
+
+def _wake_follows() -> None:
+    if _follow_wake is not None:
+        _follow_wake.set()
+
+
+@app.get("/api/follows")
+async def list_follows():
+    return {"teams": follow_store.all(), "persistent": follow_store.enabled,
+            "last": _follow_status, "keep_after_min": follows.keep_after_sec() / 60}
+
+
+@app.post("/api/follows")
+async def add_follow(league: str = Form(...), team: str = Form(...)):
+    """Follow a team; the next pass (started now) schedules its listed games."""
+    if len(league) > 64 or len(team) > 100:
+        raise HTTPException(status_code=400, detail="Field is too long")
+    try:
+        entry = follow_store.add(league, team)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except OverflowError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    _wake_follows()
+    return {"team": entry, "persistent": follow_store.enabled}
+
+
+@app.delete("/api/follows/{follow_id}")
+async def remove_follow(follow_id: str):
+    """Stop following. Schedules already made stay; cancel them on their own."""
+    if not follow_store.remove(follow_id):
+        raise HTTPException(status_code=404, detail="No such followed team")
+    return {"status": "success"}
+
+
+def _scan_due_soon(now: float) -> bool:
+    """An event-page check is running or due within FOLLOW_YIELD_SEC. A job
+    retrying after a miss is due at its next try, not its (past) start."""
+    return _aggregate_lock.locked() or any(
+        j.get("state") == schedules.SEARCHING
+        or (j.get("state") == schedules.WAITING and j.get("agg_url")
+            and float(j.get("next_try_at") or j["start_at"]) - now < FOLLOW_YIELD_SEC)
+        for j in schedule_store.all())
+
+
+def _recording_now() -> bool:
+    return any(r.is_running for r in list(active_recorders.values()))
+
+
+async def _follow_pass() -> Optional[int]:
+    """Read the saved list pages and schedule followed teams' games. Returns
+    how many schedules were made, or None when a recording is running: page
+    reads (FlareSolverr, the browser sidecar) then cost the recording CPU and
+    bandwidth, and hold the lock its source re-check needs. Never queues for
+    the page lock; stops starting reads after FOLLOW_PASS_BUDGET_SEC."""
+    global _aggregate_holder, _follow_next
+    teams, pages = follow_store.all(), list_page_store.all()
+    if not teams:
+        return 0
+    if not pages:
+        _follow_status.update(checked_at=time.time(), scheduled=0,
+                              message="no saved pages to read; add one above")
+        return 0
+    if _recording_now():
+        _follow_status.update(checked_at=time.time(), scheduled=0,
+                              message="waiting for the recording to finish before reading pages")
+        return None
+    began = time.monotonic()
+    made: List[Dict[str, Any]] = []
+    read = skipped = unread = 0
+    first = _follow_next % len(pages)
+    for page in pages[first:] + pages[:first]:
+        if (cleanup.shutting_down.is_set() or _recording_now()
+                or time.monotonic() - began > FOLLOW_PASS_BUDGET_SEC):
+            break
+        _follow_next = (pages.index(page) + 1) % len(pages)
+        if _scan_due_soon(time.time()):
+            skipped += 1
+            continue
+        async with _aggregate_lock:
+            _aggregate_holder = "follow"
+            try:
+                result = await _scan_in_daemon_thread(
+                    "follow", page["url"], None, None, fs_retry=True, scan=aggregator.read_event)
+            except Exception as exc:
+                result = {"ok": False, "message": str(exc)}
+            finally:
+                _aggregate_holder = None
+        read += 1
+        if not result.get("ok"):
+            unread += 1
+            reason = str(result.get("message") or "no reason given")[:200]
+            if _follow_unreadable.get(page["id"]) != reason:   # once per new reason
+                logger.info("Followed teams: could not read list page '%s': %s",
+                            page.get("name"), reason)
+            _follow_unreadable[page["id"]] = reason
+            continue
+        _follow_unreadable.pop(page["id"], None)
+        if cleanup.shutting_down.is_set():
+            break
+        now = time.time()
+        jobs = schedule_store.all()
+        room = follows.MAX_FOLLOWED_JOBS - sum(
+            1 for j in jobs if j.get("followed") and j.get("state") in (schedules.WAITING, schedules.SEARCHING))
+        for game in follows.pick(result.get("events") or [], teams, jobs, follow_store.claimed,
+                                 now, follows.keep_after_sec(), limit=max(0, room)):
+            try:
+                job = _add_schedule(start_at=game["start"], end_time=game["end"], agg_url=game["url"],
+                                    sport=game["sport"], team_a=game["team_a"],
+                                    team_b=game["team_b"], followed=True)
+            except HTTPException as exc:
+                # Not claimed: a full list (429) has room again on a later pass.
+                logger.warning("Followed teams: could not schedule %s vs %s: %s",
+                               game["team_a"], game["team_b"], exc.detail)
+                continue
+            follow_store.claim(game, now)
+            follow_store.save()
+            made.append(job)
+    parts = [f"{len(made)} scheduled"]
+    if unread:
+        parts.append(f"{unread} page(s) unreadable")
+    if skipped or read + skipped < len(pages):
+        parts.append(f"{len(pages) - read} page(s) left for the next read")
+    _follow_status.update(checked_at=time.time(), scheduled=len(made), message=", ".join(parts))
+    logger.info("Followed teams: read %d of %d list page(s), %s.", read, len(pages), ", ".join(parts))
+    if made:
+        lines = [f"{_schedule_label(j)}: starts "
+                 f"{time.strftime('%a %H:%M', time.localtime(float(j['start_at'])))}" for j in made]
+        await _notify("PVArr — Followed teams scheduled", "\n".join(lines))
+    return len(made)
+
+
+async def _follow_loop() -> None:
+    """A pass every follows.PASS_SEC after the last one ends, or when woken
+    (a team or page added); every FOLLOW_RECHECK_SEC while a recording keeps
+    it from reading. The first waits FOLLOW_FIRST_PASS_SEC after boot, so
+    resumed recordings and finalising go first."""
+    global _follow_wake
+    _follow_wake = asyncio.Event()
+    timeout = FOLLOW_FIRST_PASS_SEC
+    while True:
+        try:
+            await asyncio.wait_for(_follow_wake.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
+        _follow_wake.clear()
+        timeout = follows.PASS_SEC
+        try:
+            if await _follow_pass() is None:
+                timeout = FOLLOW_RECHECK_SEC
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.error("Followed-teams pass failed: %s", exc)
 
 
 @app.get("/api/settings")
@@ -2086,6 +2293,15 @@ async def _run_schedule(job: Dict[str, Any]) -> None:
     job_id = job["id"]
     result: Optional[Dict[str, Any]] = None
     try:
+        if job.get("followed") and job.get("agg_url") \
+                and await asyncio.to_thread(probe.is_private_url, job["agg_url"]):
+            # Its link came from a public list page, so it was public then;
+            # one that now resolves into the LAN is not fetched unattended.
+            logger.warning("Schedule %s: the followed game's link now points into the local "
+                           "network; not checked.", job_id)
+            _finish_schedule(job, schedules.FAILED,
+                             "The game's link now points into the local network; not checked.")
+            return
         if job.get("agg_url"):
             # Waits its turn behind a dashboard Find (or another job's scan)
             # rather than failing on it; a Find during this scan gets 429.

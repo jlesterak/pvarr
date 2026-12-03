@@ -224,6 +224,55 @@ event-page check too, so doing it right at a kick-off delays that game's
 check by up to a minute. A listing page on the internet cannot list a game
 whose link points into your local network; such links are left out.
 
+### Following a team
+
+Under the saved pages, **Followed teams** keeps a list of teams (pick the
+league, then the team from the suggestions; up to 30, kept in
+`/config/follows.json`, so `/config` must be writable: the panel says so when
+it is not). While at least one team is followed, PVArr reads the saved pages
+30 minutes after each read finishes (and straight away when you follow a team
+or save a page; the first read after a restart waits 10 minutes), the same
+read as clicking a page, and schedules each listed game of a followed team:
+
+- the league must match (a school's football team is not its hockey team),
+  and the page must list a start time within the next 48 hours;
+- **Start** is 5 minutes before the listed time; a game already under way
+  (after a restart, say) starts at once and records the rest. **End** is the
+  league's usual length plus **Followed games: keep after** (Settings tab,
+  30 minutes by default);
+- a team plays one game at a time: if it already has a schedule whose window
+  overlaps (made by you or by an earlier read), or was scheduled for a game
+  within 12 hours of this one, the game is left alone. So a page that moves a
+  game's time, two pages that list it differently, or a page that lists a team
+  against many opponents still make one schedule, and a schedule you cancel
+  stays cancelled (the cost: the second game of a doubleheader is yours to
+  schedule). Unfollowing a team leaves its schedules in place;
+- an opponent the team list does not know keeps only the letters of the page's
+  spelling (at most 60), so no page text such as a link or a score reaches a
+  file name or a notification.
+
+Each one shows **followed** in the schedule list, and each read that schedules
+something sends one notification listing the games. At most 15 followed
+schedules wait at once, leaving the rest of the 20 for yours; a game that
+does not fit is tried again on a later read.
+
+Reading pages costs what clicking them costs: a plain page is a second or two,
+one behind a FlareSolverr check up to a few minutes, and while a page is read a
+**Find** or another page check waits (it says why). So the reads stay out of
+the way:
+
+- no page is read while a recording runs (the panel says it is waiting; it
+  looks again every 5 minutes), since a read takes CPU and bandwidth from the
+  recording and holds the lock its source re-check needs;
+- a page is left for the next read when an event-page check is running or a
+  schedule's check is due within 10 minutes;
+- one read stops starting pages after 10 minutes and the next carries on from
+  where it stopped, so keep the saved pages few;
+- a page that cannot be read is logged once per new reason, not every read.
+
+A game's link came from a public page; if at its start it resolves to an
+address in your local network, the schedule fails rather than fetch it.
+
 ## Scheduling a recording
 
 Fill in the form as usual with an event page, then set **Start at** and

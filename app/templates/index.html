@@ -181,6 +181,7 @@
                 <div class="text-sm text-slate-200 truncate">
                   <span x-text="scheduleTitle(job)"></span>
                   <span class="text-slate-500 text-xs" x-text="' — ' + scheduleWindow(job)"></span>
+                  <span x-show="job.followed" class="ml-1 text-[10px] uppercase tracking-wider font-semibold px-1 rounded bg-arr-brass/15 text-arr-accent">followed</span>
                 </div>
                 <div class="text-xs">
                   <span class="uppercase tracking-wider font-semibold" :class="scheduleBadge(job).text" x-text="scheduleBadge(job).label"></span>
@@ -576,6 +577,54 @@
         </form>
         <p x-show="lists.message" x-text="lists.message" class="text-xs"
            :class="lists.state === 'fail' ? 'text-rose-400' : (lists.state === 'working' ? 'text-slate-400' : 'text-emerald-400')"></p>
+      </div>
+
+      <!-- Followed teams: every 30 min the saved pages above are read and a
+           followed team's listed games are scheduled once (app/follows.py). -->
+      <div class="arr-card rounded-xl border border-slate-800 p-4 space-y-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-bold text-slate-400 uppercase tracking-wider mr-1">Followed teams</span>
+          <template x-for="t in follow.teams" :key="t.id">
+            <span class="inline-flex items-center rounded-full border border-slate-700 text-xs text-slate-300">
+              <span class="pl-3 pr-1 py-1" x-text="t.team + ' (' + t.league + ')'"></span>
+              <button type="button" class="px-2 py-1 text-slate-500 hover:text-rose-400" @click="removeFollow(t)" :title="'Stop following ' + t.team">&times;</button>
+            </span>
+          </template>
+          <span x-show="!follow.teams.length" class="text-xs text-slate-500">
+            Follow a team and its games on the saved pages are scheduled for you.
+          </span>
+        </div>
+        <form @submit.prevent="addFollow()" class="flex flex-col sm:flex-row gap-2">
+          <div class="relative sm:w-32">
+            <input type="text" x-model="follow.league" placeholder="League" maxlength="64"
+                   @input.debounce.150ms="followSuggest('league')" @blur="setTimeout(() => follow.leagueSugg = [], 150)"
+                   class="w-full px-3 py-2 rounded-lg text-sm arr-input text-slate-200">
+            <ul x-show="follow.leagueSugg.length" class="absolute z-10 left-0 right-0 mt-1 rounded-lg border border-slate-700 bg-slate-900 shadow-xl overflow-hidden">
+              <template x-for="o in follow.leagueSugg" :key="o.value">
+                <li><button type="button" class="w-full text-left px-3 py-1.5 text-xs hover:bg-slate-800 text-slate-200"
+                            @mousedown.prevent="follow.league = o.value; follow.leagueSugg = []" x-text="o.value + ' · ' + o.label"></button></li>
+              </template>
+            </ul>
+          </div>
+          <div class="relative flex-1">
+            <input type="text" x-model="follow.team" placeholder="Team" maxlength="100"
+                   @input.debounce.150ms="followSuggest('team')" @blur="setTimeout(() => follow.teamSugg = [], 150)"
+                   class="w-full px-3 py-2 rounded-lg text-sm arr-input text-slate-200">
+            <ul x-show="follow.teamSugg.length" class="absolute z-10 left-0 right-0 mt-1 rounded-lg border border-slate-700 bg-slate-900 shadow-xl overflow-hidden">
+              <template x-for="o in follow.teamSugg" :key="o.value + o.label">
+                <li><button type="button" class="w-full text-left px-3 py-1.5 text-xs hover:bg-slate-800 text-slate-200"
+                            @mousedown.prevent="follow.team = o.value; follow.league = o.label.split(' · ')[0]; follow.teamSugg = []"
+                            x-text="o.value + ' · ' + o.label"></button></li>
+              </template>
+            </ul>
+          </div>
+          <button type="submit" class="px-4 py-2 rounded-lg text-xs font-semibold bg-arr-brass hover:bg-blue-600 text-white">Follow</button>
+        </form>
+        <p class="text-[11px] text-slate-500" x-show="follow.teams.length"
+           x-text="'Pages are read every 30 min; games start 5 min early and keep ' + follow.keep + ' min after the listed end (Settings). '
+                   + (follow.last && follow.last.checked_at ? 'Last check ' + timeLocal(follow.last.checked_at) + ': ' + follow.last.message + '.' : 'Not checked yet.')"></p>
+        <p x-show="follow.message" x-text="follow.message" class="text-xs"
+           :class="follow.state === 'fail' ? 'text-rose-400' : 'text-emerald-400'"></p>
       </div>
 
       <template x-if="lists.games.length">
@@ -1111,6 +1160,7 @@
         // only when sent.
         sched: { start: '', end: '' },
         scheduleList: [],
+        follow: { teams: [], last: null, keep: 30, league: '', team: '', leagueSugg: [], teamSugg: [], message: '', state: '' },
         // Session id -> datetime-local string while its end time is being edited.
         endEdit: {},
         submitting: false,
@@ -1245,6 +1295,7 @@
         async openEvents() {
           this.activeTab = 'events';
           this.refreshSchedules();
+          this.loadFollows();
           try {
             const data = await (await fetch('/api/event-lists')).json();
             this.lists.pages = data.pages || [];
@@ -1263,6 +1314,61 @@
             const page = this.lists.pages.find(p => p.id === last) || this.lists.pages[0];
             if (page) this.loadEvents(page);
           }
+        },
+
+        async loadFollows() {
+          try {
+            const data = await (await fetch('/api/follows')).json();
+            this.follow.teams = data.teams || [];
+            this.follow.last = data.last;
+            this.follow.keep = data.keep_after_min;
+            if (data.persistent === false) {
+              this.follow.state = 'fail';
+              this.follow.message = 'PVArr cannot write to its config folder: followed teams are lost on restart.';
+            }
+          } catch (e) { /* the panel shows what it has */ }
+        },
+
+        async followSuggest(kind) {
+          const q = (kind === 'league' ? this.follow.league : this.follow.team).trim();
+          const list = kind === 'league' ? 'leagueSugg' : 'teamSugg';
+          if (!q) { this.follow[list] = []; return; }
+          const url = kind === 'league' ? '/api/tags/leagues?q=' + encodeURIComponent(q)
+            : '/api/tags/teams?q=' + encodeURIComponent(q) + '&league=' + encodeURIComponent(this.follow.league.trim());
+          try {
+            const data = await (await fetch(url)).json();
+            const now = (kind === 'league' ? this.follow.league : this.follow.team).trim();
+            if (now === q) this.follow[list] = data.suggestions || [];
+          } catch (e) { /* typing still works */ }
+        },
+
+        async addFollow() {
+          const body = new FormData();
+          body.append('league', this.follow.league.trim());
+          body.append('team', this.follow.team.trim());
+          try {
+            const res = await fetch('/api/follows', { method: 'POST', body });
+            const data = await res.json();
+            if (!res.ok) {
+              this.follow.state = 'fail';
+              this.follow.message = typeof data.detail === 'string' ? data.detail : 'Could not follow that team';
+              return;
+            }
+            this.follow.state = 'ok';
+            this.follow.message = 'Following ' + data.team.team + '. Checking the saved pages now.';
+            this.follow.team = '';
+            await this.loadFollows();
+          } catch (e) {
+            this.follow.state = 'fail';
+            this.follow.message = 'Request failed: ' + e;
+          }
+        },
+
+        async removeFollow(t) {
+          try { await fetch(`/api/follows/${encodeURIComponent(t.id)}`, { method: 'DELETE' }); } catch (e) { /* refreshed below */ }
+          this.follow.message = 'Stopped following ' + t.team + '. Games already scheduled stay; cancel them from the list.';
+          this.follow.state = 'ok';
+          await this.loadFollows();
         },
 
         async addListPage() {

@@ -284,17 +284,49 @@ Open, in order (each version still needs the sponsor's approval to ship):
     errors when run on its own (its fake FFmpeg launcher meets a command without `-i`), at v0.19.0 too, and
     failed once in a full run on a host under heavy disk load. It passes in a normal full run. Make it stand
     alone or drop it.
-- [PENDING] **v0.23: follow a team.** (renumbered twice: v0.21.0 shipped channel preferences, the picture check and the Settings tab; v0.22.0 the score-bug check, 2026-11-28)
-  - A follow list; every 30 min the saved event-list pages are read (as the Events
-    tab does) and a followed team's game gets a schedule, once, with 30 min kept
-    after the end by default.
-  - Resolve 20 min before, record from 5 min before.
-  - End on final (opt-in, after a design review): ask a public scoreboard for the
-    game's status near the scheduled end and stop a few minutes after it reads
-    final, so overtime is never cut. Status only: never score or clock, nothing
-    stored, logged or shown. If the lookup fails, the scheduled end plus the kept
-    time applies. This would be PVArr's first outside call at run time, so it stays
-    off unless switched on and the README says so.
+- [IN PROGRESS] **v0.23: follow a team.** (renumbered twice: v0.21.0 shipped channel preferences, the picture check and the Settings tab; v0.22.0 the score-bug check, 2026-11-28)
+  - Built 2026-12-03 (`app/follows.py`, Events tab "Followed teams"): a follow list (league + team from the
+    snapshot, up to 30, `config/follows.json`); 30 min after each read, and at once when a team or page is
+    added, the saved list pages are read as the Events tab does and each listed game of a followed team
+    (start within 48 h) gets an ordinary schedule: 5 min before the listed start (the Events tab's default
+    lead; the sponsor chose this over resolving at T-20, 2026-12-03) to the league's usual length plus
+    `PVARR_FOLLOW_KEEP_MIN` (30). Schedule creation now goes through one helper shared with
+    `POST /api/schedules`.
+  - Design review (Architect, Security, DevOps; 2026-12-03), acted on before commit:
+    - Dedup keyed on the opponent's page text and the UTC date let a page listing a followed team against
+      many made-up opponents fill the schedule list, and a game whose listed time moved across midnight
+      UTC be recorded twice once its job had left the list. Now a followed team has one game at a time:
+      an overlapping schedule or a claim within 12 h covers it.
+    - Reads held the page lock up to minutes per page (FlareSolverr) with no limit, during recordings too,
+      starving a live recording's source re-check. Now no reads while recording (re-looks every 5 min),
+      a 10 min budget per read resuming at the next page, the first read 10 min after boot, and a job
+      retrying after a miss counts as due at its next try, not its past start.
+    - Page-written opponent names reached notifications and file names: cut to letters and . & ' -
+      (60 max) unless the team list knows them. One notification per read, not per game.
+    - At most 15 followed schedules wait (5 of the 20 stay free for the sponsor's own); claims capped
+      at 500 and non-finite values dropped on load; a bad event skips itself, not the page; unreadable
+      pages logged once per new reason; Find and Read game say when a followed read holds the lock.
+    - A followed game's link that resolves into the LAN at its start fails the job rather than being
+      fetched unattended (DNS rebinding; the general Host-header decision is still open below).
+    - Known limit: two games of one team within 12 h (a doubleheader) count as one; the second is
+      scheduled by hand.
+    - Not done: per-page back-off for a page that always fails (the read budget bounds its cost); a
+      recording's own teams are not checked against a pass, since no pass runs while recording.
+  - Proven by `TestFollows` (12) and `TestFollowPass` (7): match by league and folded name, other leagues,
+    untimed, far and finished games skipped, a game on now starts now, no re-pick after a cancel, a time
+    shift or swapped teams, old and malformed claims dropped, a hand-made schedule wins, a 20-opponent
+    flood gives one game, page names cleaned, per-pass limit and a broken event, store round trip/cap/
+    corrupt/foreign schema, a pass makes the right window and one notification, gives way to a due check,
+    reads past a retrying job, does not read while recording, a full list leaves the game for later, a
+    rebound link fails without a fetch, routes. Full suite: 1004 tests green. Panel checked in headless
+    Chrome on a dev instance (isolated dirs, no page reads).
+  - [PENDING] Live proof on pop-os: follow a team, see its game scheduled from a saved page, recorded,
+    and a cancelled one stay cancelled.
+- [PENDING] **End on final** (split out of v0.23 by the sponsor, 2026-12-03; opt-in, after a design review): ask a
+  public scoreboard for the game's status near the scheduled end and stop a few minutes after it reads
+  final, so overtime is never cut. Status only: never score or clock, nothing stored, logged or shown. If
+  the lookup fails, the scheduled end plus the kept time applies. This would be PVArr's first outside call
+  at run time, so it stays off unless switched on and the README says so.
 - [PENDING] **v0.24: fewer and visible gaps.**
   - Decide the freeze timer from at least three games of stall logs.
   - Measure where the ~25 s of a failover goes; if connecting dominates, reuse the
@@ -313,7 +345,7 @@ Open, in order (each version still needs the sponsor's approval to ship):
   document the names; README "How it differs"; close or archive the stale open
   items further down.
 - [PENDING] **v1.0.0** when the four criteria hold. The ten-game count starts with
-  the first game recorded on v0.23.
+  the first followed game recorded on v0.23.
 
 Not pursuing: stitching different broadcasts together, site-specific
 code, DRM, a built-in player, transcoding, a bookmarklet (the sidecar covers it),
