@@ -60,7 +60,9 @@ which runs the same check first when no stream link has been entered. PVArr:
    on the event page (a table row or list item holding the link, otherwise
    the text from the link to the next one) and its URL. A match is probed first and ranks above
    every other stream that keeps up, before the picture check and
-   resolution. The Find list shows each link's row text in brackets; most
+   resolution, unless it measures below `PVARR_PREFERRED_MIN_HEIGHT`
+   (default 720 lines; 0 = any): then it is ranked like any other stream,
+   and the Find list says so. The Find list shows each link's row text in brackets; most
    rows carry a site's own branding, so a preference only helps on pages
    that name the broadcast.
    **Backups come from different real sources where possible.** Several

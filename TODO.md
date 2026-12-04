@@ -69,6 +69,16 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   a healthy stream when a preferred one appears mid-game. Also from the review: the
   ffprobe call now accepts segment formats only, and the base/anchor link patterns
   are bounded (an unclosed tag made a padded page take minutes to parse).
+  - [IN PROGRESS] **Preferred-channel resolution floor (2026-12-03 field case).** The
+    first live run with preferred channels set matched the wanted broadcast, but its
+    only link measured 360p at 0.7 Mbps; it was ranked above a 720p60 feed, became
+    pick 1 and froze within 30 s (failover to the 720p60 feed worked). Now
+    `PVARR_PREFERRED_MIN_HEIGHT` (default 720, 0 = any, Settings tab): a preferred
+    link measured below it is ranked like any other stream and the Find list says
+    why; an unmeasured height keeps the preference. Proven by
+    `test_a_preferred_channel_below_the_floor_is_not_preferred` (the field numbers).
+    Deployed to the test bed mid-game from `main` (sponsor's request); live proof
+    on the next scheduled game.
 
 ## Score-bug check (2026-11-28)
 - Symptom: a hockey recording spent about 40 min on a regional network's channel while

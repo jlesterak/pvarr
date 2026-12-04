@@ -221,6 +221,31 @@ def preferred_channels() -> List[str]:
     return [w.strip().lower() for w in raw.split(",") if w.strip()][:20]
 
 
+PREFERRED_FLOOR_ENV = "PVARR_PREFERRED_MIN_HEIGHT"
+PREFERRED_FLOOR_DEFAULT = 720
+
+
+def preferred_floor() -> int:
+    """PVARR_PREFERRED_MIN_HEIGHT: the lowest resolution (lines) at which a
+    preferred channel still jumps the queue; 0 = any. Default 720."""
+    try:
+        value = int(float(os.environ.get(PREFERRED_FLOOR_ENV, PREFERRED_FLOOR_DEFAULT)))
+    except ValueError:
+        value = PREFERRED_FLOOR_DEFAULT
+    return max(0, min(value, 2160))
+
+
+def meets_floor(q: Dict[str, Any], floor: int) -> bool:
+    """False only for a stream measured below `floor` lines: a preferred
+    channel at 360p must not outrank a 720p60 feed of the same game (field,
+    2026-12-03). A stream with no known height keeps its preference."""
+    if floor <= 0 or not q:
+        return True
+    trusted = bool(q.get("measured"))
+    height = q.get("height") or (min(q.get("declared_height") or 0, 2160) if trusted else 0)
+    return not height or height >= floor
+
+
 def _reference(values: List[float]) -> Optional[float]:
     """The cleanest value of a tier, unless it is far cleaner than the next
     (by over twice the margin): then it is most likely not the same picture

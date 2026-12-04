@@ -10621,6 +10621,27 @@ class TestChannelPreference(unittest.TestCase):
                                             measure_fn=self._measure(q), labels=labels)
         self.assertEqual(out["picked"][0]["url"], links[0])
 
+    def test_a_preferred_channel_below_the_floor_is_not_preferred(self):
+        # 2026-12-03 field case: the preferred channel's only link was 360p at
+        # 0.7 Mbps; it was picked over a 720p60 feed and froze within a minute.
+        links = [f"https://s{i}.example/live" for i in range(2)]
+        labels = {links[0]: "Site A 360p Network A", links[1]: "Site B 1080p Network B"}
+        q = {links[0]: {"measured": True, "height": 360, "fps": 30, "kbps": 700, "headroom": 8.7},
+             links[1]: {"measured": True, "height": 720, "fps": 60, "kbps": 4500, "headroom": 2.9}}
+        kw = dict(probe_fn=self._probe, gather=6, measure_fn=self._measure(q), labels=labels,
+                  keywords=["network a"])
+        out = aggregator.pick_first_working(links, **kw)
+        self.assertEqual([p["url"] for p in out["picked"]], [links[1], links[0]])
+        self.assertFalse(any(p["preferred"] for p in out["picked"]))
+        self.assertIn("below 720p", {t["url"]: t["note"] for t in out["tried"]}[links[0]])
+        # Floor 0: any resolution, as before.
+        with patch.dict(os.environ, {"PVARR_PREFERRED_MIN_HEIGHT": "0"}):
+            out = aggregator.pick_first_working(links, **kw)
+        self.assertEqual(out["picked"][0]["url"], links[0])
+        self.assertTrue(out["picked"][0]["preferred"])
+        # Unknown height keeps the preference: nothing proves it low.
+        self.assertTrue(quality.meets_floor({"measured": True, "headroom": 3.0}, 720))
+
     def test_a_blockier_picture_ranks_below_a_clean_one_of_lower_resolution(self):
         links = [f"https://s{i}.example/live" for i in range(3)]
         q = {links[0]: {"measured": True, "height": 720, "fps": 60, "kbps": 1700, "headroom": 20.0,

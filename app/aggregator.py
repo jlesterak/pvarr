@@ -573,6 +573,14 @@ def pick_first_working(
 
     def pref(i: int) -> int:
         return quality.preference(labels.get(links[i], ""), links[i], words) if words else 0
+    floor = quality.preferred_floor()
+
+    def ranked_pref(i: int) -> int:
+        """pref(i), unless measured below the preferred floor: then no preference."""
+        p = pref(i)
+        if p < len(words) and not quality.meets_floor(measured.get(i, {}), floor):
+            return len(words)
+        return p
     want = max(pick, gather or pick) if measure_fn else pick
     want_max = max(want, gather_max) if measure_fn else want
     results: Dict[int, Dict[str, Any]] = {}
@@ -658,7 +666,7 @@ def pick_first_working(
         quality.mark_soft(measured)
     if measured or words:
         # Stable sort: equal scores keep page order.
-        working.sort(key=lambda i: quality.score(measured.get(i, {}), pref(i)))
+        working.sort(key=lambda i: quality.score(measured.get(i, {}), ranked_pref(i)))
     keys = {i: quality.source_key(results[i].get("m3u8_url", "")) for i in working}
     if measured:
         # Backups from different real sources where possible (several sites
@@ -684,7 +692,7 @@ def pick_first_working(
             "via": res.get("via", ""),
             "message": message,
             "label": labels.get(links[i], ""),
-            "preferred": bool(words) and pref(i) < len(words),
+            "preferred": bool(words) and ranked_pref(i) < len(words),
             **({"quality": q} if q else {}),
         })
     for i, url in enumerate(links):
@@ -705,7 +713,8 @@ def pick_first_working(
                     + (f" (same source as pick {same})" if same else "")
                     + (f": {quality.summary(measured[i])}" if quality.summary(measured[i]) else ""))
         if ok and words and pref(i) < len(words):
-            note += " (preferred channel)"
+            note += (" (preferred channel)" if ranked_pref(i) < len(words)
+                     else f" (preferred channel, below {floor}p: not preferred)")
         tried.append({"url": url, "ok": ok, "note": note, "label": labels.get(url, ""),
                       # A manual step could rescue it (probe.fixable_kind).
                       "fixable": "" if ok or i in not_video else res.get("fixable", "")})

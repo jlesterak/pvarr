@@ -55,6 +55,9 @@ SETTINGS: List[Dict[str, Any]] = [
      "type": "text", "default": "", "applies": "now",
      "help": "Comma-separated words, strongest first. A link whose event-page row or URL has one is tried first "
              "and ranked above every other stream that keeps up."},
+    {"key": "PVARR_PREFERRED_MIN_HEIGHT", "group": "Stream picking", "label": "Preferred channels: lowest resolution",
+     "type": "int", "min": 0, "max": 2160, "default": "720", "applies": "now",
+     "help": "A preferred channel measured below this many lines (e.g. 720) is ranked like any other stream. 0 = any."},
     {"key": "PVARR_RANK_STREAMS", "group": "Stream picking", "label": "Measure and rank streams",
      "type": "bool", "default": "1", "applies": "now",
      "help": "Measure each working stream (resolution, speed, picture) and use the best first. "
