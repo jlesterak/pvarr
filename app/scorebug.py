@@ -46,6 +46,12 @@ LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 # inverted text read no better and cost more.
 CROPS = ("iw:ih*0.22:0:0", "iw:ih*0.25:0:ih*0.75")
 UPSCALE = 2
+# Each strip is read as is, inverted, and as black text on white (bright
+# pixels only). Light text on a dark team colour defeated the plain read on a
+# 720p feed (2026-12-03: one keyframe in six matched; the three together,
+# three in six). Six Tesseract runs every SCOREBUG_INTERVAL_SEC, under nice.
+FILTERS = ("format=gray", "format=gray,negate",
+           "format=gray,lutyuv=y='if(gt(val,170),0,255)'")
 # Names shorter than this are not matched as words (codes are matched whole).
 MIN_NAME_LEN = 4
 
@@ -148,10 +154,12 @@ def read_letters(path: str, floor: int = 0, budget: float = BUDGET_SEC) -> Optio
         return None
     texts: List[str] = []
     tried = False
-    for crop in CROPS:
+    for crop, look in ((c, f) for c in CROPS for f in FILTERS):
+        if time.monotonic() >= deadline:
+            break
         strip = _run(prefix + [ffmpeg, "-hide_banner", "-nostdin", "-v", "quiet",
                                "-protocol_whitelist", "pipe", "-f", "png_pipe", "-i", "pipe:0",
-                               "-vf", f"crop={crop},scale=iw*{UPSCALE}:-1,format=gray",
+                               "-vf", f"crop={crop},scale=iw*{UPSCALE}:-1,{look}",
                                "-f", "image2pipe", "-vcodec", "png", "pipe:1"],
                      frame, deadline)
         if not strip:

@@ -13245,6 +13245,26 @@ class TestScoreBugCheck(unittest.TestCase):
         self.assertTrue({"SJ", "COL", "SHARKS", "AVALANCHE"} <= words, words)
         self.assertEqual(self.scorebug.team_words("Colorado Avalanche", "No Such Team"), frozenset())
 
+    def test_each_strip_is_read_plain_inverted_and_thresholded(self):
+        """Field case 2026-12-03: light team codes on a dark team colour were
+        missed by the plain read; any one look matching is enough."""
+        seen = []
+
+        def run(cmd, data, deadline):
+            if "stdin" in cmd:
+                return b"COL" if "negate" in seen[-1] else b""
+            vf = cmd[cmd.index("-vf") + 1] if "-vf" in cmd else ""
+            seen.append(vf)
+            return b"png"
+        path = Path(self.tmp) / "t.ts"
+        path.write_bytes(b"x" * (3 * 1024 * 1024))
+        with patch.object(self.scorebug, "_run", side_effect=run), \
+                patch.object(self.scorebug, "find_executable", return_value="/bin/true"):
+            text = self.scorebug.read_letters(str(path))
+        self.assertEqual(len([v for v in seen if v.startswith("crop=")]),
+                         len(self.scorebug.CROPS) * len(self.scorebug.FILTERS))
+        self.assertEqual(self.scorebug.matches(text, {"COL"}), {"COL"})
+
     def test_no_text_is_not_a_failure(self):
         """Field case: a dark frame made Tesseract exit 0 with no output, which
         was counted as a failure (three in a row turn the check off)."""

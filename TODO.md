@@ -123,6 +123,15 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
     (dark frame) counted as a failure; fixed and tested.
   - Accepted: the short FFmpeg/Tesseract runs are not in the process registry, like
     the picture check's; each is bounded by its timeout and joins with the monitor thread.
+- [IN PROGRESS] **False warning on a 720p feed (2026-12-03).** The right game was on
+  screen (checked once by eye, frame deleted), but no read matched in 20 min and the
+  warning fired. The feed's bug prints the codes light on a dark team colour; the plain
+  grey read caught a code on 1 of 6 keyframes, and Tesseract also joined a banner into
+  one word. Each strip is now read three ways (as is, inverted, thresholded to dark
+  text on white): 3 of 6 on the same keyframes, about 2 s per read. Proven by
+  `test_each_strip_is_read_plain_inverted_and_thresholded` and a timed read on the live
+  file; field proof on the next games after the container picks it up (not swapped in
+  mid-game).
   - Image: `tesseract-ocr` pulls its English and OSD data and leptonica, an estimated
     15-20 MB compressed; measure at the next image build.
 - Released in v0.22.0 (2026-11-28).
