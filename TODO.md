@@ -140,6 +140,13 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   are on screen" within minutes of puck drop and no false warning; note any pre-game
   show long enough to trip it. Hockey only proven so far; football/basketball bugs untested.
   Failing over by itself stays a later decision, on evidence.
+  - [PENDING] **Football reads slowly (2026-12-06, two NFL games).** Both games warned
+    after 20 min on a source that was the right game (one checked once by eye, frame
+    deleted), and both sources read a team name later (about 65 and 24 min in).
+    Frames often show no score graphic at all, only the network logo. Hockey has not
+    warned falsely since the 12-03 fix. Options, simplest first: a longer window
+    for football, or the check off for football until calibrated. Decide on one more
+    football game's numbers.
 
 ## Settings tab (2026-11-28)
 - [COMPLETED] Sponsor request: the knobs tuned most often belong on the dashboard, not in `.env` plus a
@@ -339,8 +346,11 @@ Open, in order (each version still needs the sponsor's approval to ship):
     reads past a retrying job, does not read while recording, a full list leaves the game for later, a
     rebound link fails without a fetch, routes. Full suite: 1004 tests green. Panel checked in headless
     Chrome on a dev instance (isolated dirs, no page reads).
-  - [PENDING] Live proof on pop-os: follow a team, see its game scheduled from a saved page, recorded,
-    and a cancelled one stay cancelled.
+  - Live proof on pop-os (2026-12-06, `:test` built from `main`): two NFL teams followed at 10:00;
+    the first pass scheduled each one's game from the saved list pages (5 min before the listed
+    start), a later pass added nothing (dedup held), and both games recorded hands-off to their
+    window ends, overlapping for an hour with no lost data from the shared link.
+  - [PENDING] Still to prove live: a cancelled followed game stays cancelled.
 - [PENDING] **End on final** (split out of v0.23 by the sponsor, 2026-12-03; opt-in, after a design review): ask a
   public scoreboard for the game's status near the scheduled end and stop a few minutes after it reads
   final, so overtime is never cut. Status only: never score or clock, nothing stored, logged or shown. If
@@ -348,6 +358,11 @@ Open, in order (each version still needs the sponsor's approval to ship):
   at run time, so it stays off unless switched on and the README says so.
 - [PENDING] **v0.24: fewer and visible gaps.**
   - Decide the freeze timer from at least three games of stall logs.
+    2026-12-06 (two games): each source that carried most of a game logged 72-78
+    stalls of 8-14 s over 2-3 h without one reaching the 15 s timer, then either died
+    outright (freeze at 15 s, one gap of about 2 min while every link re-resolved) or
+    ended cleanly an hour before the window did (the remaining hour switched between
+    links that froze within a minute or two). Zero or one lost segment per game.
   - Measure where the ~25 s of a failover goes; if connecting dominates, reuse the
     playlist and headers the 90 s backup check already resolved.
   - **Gap map** per recording (where, how long, which source) on the Library card.
