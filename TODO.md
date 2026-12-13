@@ -163,7 +163,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   start-up; the "when it applies" note per setting matches when each is read (commercial settings at a
   recording's finish, resume limits at a restart).
 - Settings tab released in v0.21.0 (2026-11-28).
-- [COMPLETED] The tab bar now stays pinned under the header while the page scrolls (2026-11-28; unreleased).
+- [COMPLETED] The tab bar now stays pinned under the header while the page scrolls (2026-11-28; released in v0.22.0).
 - [PENDING] **Decide: Host-header check (DNS rebinding).** Raised in the settings review: a web page the
   operator visits can rebind its hostname to the PVArr host and become same-origin. Every route was already
   reachable that way; the Settings tab is the first whose change lasts (e.g. commercial `cut` with no original
@@ -310,7 +310,7 @@ Open, in order (each version still needs the sponsor's approval to ship):
     errors when run on its own (its fake FFmpeg launcher meets a command without `-i`), at v0.19.0 too, and
     failed once in a full run on a host under heavy disk load. It passes in a normal full run. Make it stand
     alone or drop it.
-- [IN PROGRESS] **v0.23: follow a team.** (renumbered twice: v0.21.0 shipped channel preferences, the picture check and the Settings tab; v0.22.0 the score-bug check, 2026-11-28)
+- [COMPLETED] **v0.23: follow a team** (released in v0.23.0, 2026-12-12, with the preferred-channel resolution floor and the score-bug read fix). (renumbered twice: v0.21.0 shipped channel preferences, the picture check and the Settings tab; v0.22.0 the score-bug check, 2026-11-28)
   - Built 2026-12-03 (`app/follows.py`, Events tab "Followed teams"): a follow list (league + team from the
     snapshot, up to 30, `config/follows.json`); 30 min after each read, and at once when a team or page is
     added, the saved list pages are read as the Events tab does and each listed game of a followed team

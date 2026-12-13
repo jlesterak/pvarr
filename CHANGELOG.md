@@ -4,6 +4,15 @@ All notable changes to PVArr are listed here, in [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-12
+
+### Added
+- Follow a team (Events tab, `config/follows.json`): the saved list pages are read every 30 min, never while recording, and each listed game of a followed team within 48 h gets an ordinary schedule, 5 min early to the league's usual length plus `PVARR_FOLLOW_KEEP_MIN` (30, Settings tab). One schedule per game; at most 15 followed schedules wait.
+- `PVARR_PREFERRED_MIN_HEIGHT` (default 720, 0 = any, Settings tab): a preferred channel measured below it is ranked like any other stream.
+
+### Fixed
+- Score-bug check reads each strip plain, inverted and thresholded; light-on-dark team codes were missed and gave a false "teams not on screen" warning.
+
 ## [0.22.0] - 2026-11-28
 
 ### Added
