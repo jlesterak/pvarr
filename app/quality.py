@@ -464,6 +464,58 @@ def measure(res: Dict[str, Any], allow_private: bool = True,
     return out
 
 
+def sample(res: Dict[str, Any], deadline: float, allow_private: bool = True) -> Optional[bytes]:
+    """The video of one recent segment of a working candidate (its probe
+    result `res`, as for measure), PNG wrapper removed; None when nothing
+    usable arrived by `deadline` (monotonic). For the score-bug check on a
+    backup (Recorder.check_standby): one download, no timing.
+    """
+    playlist = res.get("m3u8_url") or ""
+    if not playlist:
+        return None
+    headers = {"User-Agent": res.get("user_agent") or probe.DEFAULT_USER_AGENT}
+    if res.get("referer"):
+        headers["Referer"] = res["referer"]
+    if res.get("cookie"):
+        headers["Cookie"] = res["cookie"]
+    plain = probe.NoPrivateRedirects(requests.Session())
+    fetcher = (probe._browser_tls_session() if res.get("impersonate") else None) or plain
+
+    def half() -> float:
+        return min(SEGMENT_TIMEOUT_SEC / 2, (deadline - time.monotonic()) / 2)
+    try:
+        variant = _best_variant(res.get("variants") or [])
+        if variant:
+            playlist = variant["url"]
+        if not allow_private and probe.is_private_url(playlist):
+            return None
+        resp, body = probe._fetch(fetcher, playlist, headers, max(0.5, min(PLAYLIST_TIMEOUT_SEC, half())))
+        body = (probe.as_playlist(body) if resp.ok else None) or b""
+        segs = _segments(body, resp.url)
+        if not segs or half() < 0.5:
+            return None
+        url, _secs, rng = segs[-2] if len(segs) > 1 else segs[-1]   # the newest may be partial
+        if not allow_private and probe.is_private_url(url):
+            return None
+        seg_headers = dict(headers, Range=f"bytes={rng[0]}-{rng[1]}") if rng else headers
+        r, data = probe._fetch(plain, url, seg_headers, half(), max_bytes=SEGMENT_MAX_BYTES)
+        if not (r.ok and data):
+            return None
+        if rng and r.status_code == 200:
+            data = data[rng[0]:rng[1] + 1]
+        if pngwrap.is_wrapped(data):
+            data = pngwrap.unwrap(data) or b""
+        return data if _looks_like_media(data) else None
+    except Exception:   # a bonus check: never raises into the monitor thread
+        return None
+    finally:
+        for session in {id(plain): plain, id(fetcher): fetcher}.values():
+            try:
+                session.close()
+            except Exception:
+                pass
+
+
 def _is_ip(host: str) -> bool:
     try:
         ipaddress.ip_address(host)

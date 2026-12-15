@@ -7965,7 +7965,7 @@ class TestStandbyAndAlerts(FailoverLoopTestCase):
         rec.STANDBY_INTERVAL_SEC = 0.0
         calls = []
 
-        def boom(i):
+        def boom(i, teams=False):
             calls.append(i)
             if len(calls) >= 4:
                 rec.is_running = False
@@ -13339,6 +13339,187 @@ class TestScoreBugCheck(unittest.TestCase):
         read.assert_not_called()
         self.assertEqual(self.alerts, [])
         self.assertEqual(self.bug_logs("Score-bug check off"), 1)
+
+
+class TestBugSwitch(unittest.TestCase):
+    """Score-bug switch (Recorder.bug_switch, hockey). Field case 2026-12-14:
+    pick 1 aired another sport for ~30 min (warned at 20 min, no action) while
+    pick 3, ranked last, carried the game; it was reached only by freezes."""
+
+    def setUp(self):
+        from app import scorebug
+        self.scorebug = scorebug
+        self.tmp = tempfile.mkdtemp(prefix="pvarr-bugsw-")
+        self.alerts = []
+        self.rec = StreamFailoverRecorder(
+            "test-id", ["http://a.example/1.m3u8", "http://b.example/2.m3u8",
+                        "http://c.example/3.m3u8"],
+            str(Path(self.tmp) / "out.ts"),
+            on_alert_callback=lambda rid, title, body: self.alerts.append(title),
+            expected_teams=("San Jose Sharks", "Colorado Avalanche"), bug_switch=True)
+        self.rec.status = "recording"
+        self.rec.current_candidate_index = 0
+        self.rec._on_first_data(self.rec.candidates[0])
+        self.t0 = self.rec._bug_since
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def reads(self, text, until, step=30.0):
+        """Reads returning `text` every `step` s from 30 s in up to `until` s."""
+        with patch.object(self.scorebug, "available", return_value=True), \
+                patch.object(self.scorebug, "read_letters", return_value=text):
+            t = self.t0 + 30.0
+            while t <= self.t0 + until:
+                self.rec._check_score_bug(t)
+                t += step
+
+    def standby(self, index, alive=True, now=None):
+        c = self.rec.candidates[index]
+        c.standby_m3u8 = c.url
+        c.standby = "alive" if alive else "dead"
+        c.standby_at = time.time() if now is None else now
+
+    def confirm(self, index, at=None):
+        key = quality.source_key(self.rec.candidates[index].url)
+        self.rec._bug_seen_keys.add(key)
+        self.rec._bug_seen_at[key] = time.time() if at is None else at
+
+    def test_tonights_case_switches_to_the_backup_showing_the_teams(self):
+        self.standby(1)
+        self.standby(2)
+        self.confirm(2)
+        self.reads("TENNIS OPEN", until=420)
+        self.rec._check_bug_switch(self.t0 + 420)
+        self.assertIsNone(self.rec._manual_target_index)      # 7 min: too soon
+        self.reads("TENNIS OPEN", until=490)
+        self.rec._check_bug_switch(self.t0 + 490)
+        self.assertEqual(self.rec._manual_target_index, 2)
+        self.assertEqual(len(self.alerts), 1)
+        self.assertEqual(self.rec.wrong_sources, set())        # not marked wrong
+
+    def test_no_backup_showing_the_teams_means_no_switch(self):
+        """A pre-game show on every source: nothing to move to."""
+        self.standby(1)
+        self.standby(2)
+        self.reads("PREGAME", until=1500)
+        self.rec._check_bug_switch(self.t0 + 1500)
+        self.assertIsNone(self.rec._manual_target_index)
+
+    def test_a_confirmed_source_is_left_alone(self):
+        self.standby(2)
+        self.confirm(2)
+        self.reads("SJ COL", until=60)
+        self.assertFalse(self.rec._bug_wants_backups(self.t0 + 600))
+        self.rec._check_bug_switch(self.t0 + 600)
+        self.assertIsNone(self.rec._manual_target_index)
+
+    def test_off_outside_hockey(self):
+        self.rec.bug_switch = False
+        self.standby(2)
+        self.confirm(2)
+        self.reads("TENNIS OPEN", until=1500)
+        self.assertFalse(self.rec._bug_wants_backups(self.t0 + 1500))
+        self.rec._check_bug_switch(self.t0 + 1500)
+        self.assertIsNone(self.rec._manual_target_index)
+
+    def test_a_dead_confirmed_backup_is_not_a_target(self):
+        self.standby(2, alive=False)
+        self.confirm(2)
+        self.reads("TENNIS OPEN", until=600)
+        self.rec._check_bug_switch(self.t0 + 600)
+        self.assertIsNone(self.rec._manual_target_index)
+
+    def test_a_backup_sample_confirms_its_feed_only_on_a_hit(self):
+        self.rec._bug_words = self.scorebug.team_words(*self.rec.expected_teams)
+        self.rec.is_running = True
+        c = self.rec.candidates[1]
+        copy = CandidateStream(c.url)
+        copy.m3u8_url = c.url
+        key = quality.source_key(c.url)
+        with patch.object(quality, "sample", return_value=b"ts"), \
+                patch.object(self.scorebug, "read_segment_letters", return_value="TENNIS"):
+            self.rec._sample_teams(c, copy, {})
+        self.assertNotIn(key, self.rec._bug_seen_keys)
+        with patch.object(quality, "sample", return_value=b"ts"), \
+                patch.object(self.scorebug, "read_segment_letters", return_value="SJ COL"):
+            self.rec._sample_teams(c, copy, {})
+        self.assertIn(key, self.rec._bug_seen_keys)
+
+    def test_failover_prefers_the_backup_showing_the_teams(self):
+        self.standby(1)
+        self.standby(2)
+        self.assertEqual(self.rec._next_candidate_index(), 1)
+        self.confirm(2)
+        self.assertEqual(self.rec._next_candidate_index(), 2)
+
+    def test_switches_are_capped_per_recording(self):
+        """Architect review: a confirmed backup that keeps freezing must not
+        pull the recording back every few minutes all game."""
+        self.standby(1)
+        self.standby(2)
+        self.confirm(2)
+        self.rec._bug_switches = self.rec.BUG_MAX_SWITCHES
+        self.reads("TENNIS OPEN", until=600)
+        self.rec._check_bug_switch(self.t0 + 600)
+        self.assertIsNone(self.rec._manual_target_index)
+
+    def test_a_stale_sighting_is_no_switch_target(self):
+        """Seen 20 min ago (before an intermission, say): not proof enough to
+        switch, though failover still prefers it."""
+        self.standby(1)
+        self.standby(2)
+        self.confirm(2, at=self.t0 - 1200)
+        self.reads("TENNIS OPEN", until=600)
+        self.rec._check_bug_switch(self.t0 + 600)
+        self.assertIsNone(self.rec._manual_target_index)
+        self.assertEqual(self.rec._next_candidate_index(), 2)
+
+    def test_one_backup_sampled_per_round_in_turn(self):
+        self.standby(1)
+        self.standby(2)
+        self.assertEqual(self.rec._next_sample_index(), 1)
+        self.assertEqual(self.rec._next_sample_index(), 2)
+        self.confirm(1)
+        self.assertEqual(self.rec._next_sample_index(), 2)     # confirmed ones skipped
+        self.confirm(2)
+        self.assertIsNone(self.rec._next_sample_index())
+
+    def test_backup_sample_refuses_private_addresses_for_a_public_link(self):
+        """Security review: a hostile playlist must not aim the sample at the LAN."""
+        self.rec._bug_words = self.scorebug.team_words(*self.rec.expected_teams)
+        c = self.rec.candidates[1]
+        copy = CandidateStream(c.url)
+        copy.m3u8_url = c.url
+        with patch.object(quality, "sample", return_value=None) as sample:
+            self.rec._sample_teams(c, copy, {})
+        self.assertFalse(sample.call_args.kwargs["allow_private"])
+
+    def test_is_hockey(self):
+        self.assertTrue(tags.is_hockey("NHL"))
+        self.assertTrue(tags.is_hockey("college hockey"))
+        self.assertFalse(tags.is_hockey("NFL"))
+        self.assertFalse(tags.is_hockey(""))
+
+    def test_sample_takes_the_second_newest_segment_unwrapped(self):
+        ts = b"\x47" + b"\x00" * 187
+        playlist = (b"#EXTM3U\n#EXTINF:6,\ns1.ts\n#EXTINF:6,\ns2.ts\n#EXTINF:6,\ns3.ts\n")
+        got = []
+
+        def fetch(session, url, headers, timeout, max_bytes=None):
+            got.append(url)
+            resp = MagicMock(ok=True, status_code=200, url=url)
+            return resp, (playlist if url.endswith(".m3u8") else ts * 4)
+        with patch.object(probe, "_fetch", side_effect=fetch):
+            data = quality.sample({"m3u8_url": "http://a.example/live.m3u8"},
+                                  time.monotonic() + 10)
+        self.assertEqual(got[-1], "http://a.example/s2.ts")
+        self.assertEqual(data, ts * 4)
+        with patch.object(probe, "_fetch", side_effect=lambda *a, **k: (
+                MagicMock(ok=True, status_code=200, url=a[1]),
+                playlist if a[1].endswith(".m3u8") else b"<html>")):
+            self.assertIsNone(quality.sample({"m3u8_url": "http://a.example/live.m3u8"},
+                                             time.monotonic() + 10))
 
 
 if __name__ == "__main__":

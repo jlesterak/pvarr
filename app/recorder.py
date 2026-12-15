@@ -733,6 +733,7 @@ class StreamFailoverRecorder:
         end_time: Optional[float] = None,
         max_hours: Optional[float] = None,
         expected_teams: Optional[Tuple[str, str]] = None,
+        bug_switch: bool = False,
     ):
         self.recording_id = recording_id
         # The two teams this recording was named for, for the team-name check
@@ -756,6 +757,17 @@ class StreamFailoverRecorder:
         self._bug_alerted: Set[str] = set()
         self._bug_failures = 0
         self._bug_off = False
+        # Hockey (tags.is_hockey): while the source being recorded has not
+        # shown the teams, read it more often, look at the backups too, and
+        # move to one that shows them (_check_bug_switch). Field case
+        # 2026-12-14: 30 min of another programme while a backup carried the game.
+        self.bug_switch = bool(bug_switch)
+        # When each feed last showed the teams (recorded or sampled): a switch
+        # goes only to one seen recently, and at most BUG_MAX_SWITCHES times.
+        self._bug_seen_at: Dict[str, float] = {}
+        self._bug_switches = 0
+        self._bug_sample_next = 0          # round-robin: one backup per standby round
+        self._last_pick_confirmed = False
         # Per-URL header overrides from the dashboard's "advanced" fields, keyed
         # by URL rather than position so an empty backup slot cannot shift them
         # onto the wrong candidate.
@@ -1376,7 +1388,7 @@ class StreamFailoverRecorder:
         """
         return len(self.candidates) > 1
 
-    def switch_to_candidate(self, index: int) -> bool:
+    def switch_to_candidate(self, index: int, why: Optional[str] = None) -> bool:
         """Manually move to a specific candidate, by 0-based index.
 
         Force-failover only ever means *next*. With the index moving in one
@@ -1393,7 +1405,8 @@ class StreamFailoverRecorder:
             )
             return False
 
-        self._log(f"Manual switch to {self.candidates[index].name} requested.", "WARN")
+        if why is None:
+            self._log(f"Manual switch to {self.candidates[index].name} requested.", "WARN")
         self._manual_target_index = index
         # Reuse the force-failover abort path: it stops the current attempt
         # without letting the proxy fallback run on the stream being left.
@@ -1626,6 +1639,19 @@ class StreamFailoverRecorder:
     SCOREBUG_WINDOW_SEC = 1200.0
     SCOREBUG_MIN_READS = 4
     SCOREBUG_MAX_FAILURES = 3
+    # With bug_switch: an unconfirmed source is read every 30 s; once it has
+    # gone 2 min without the teams, each standby check also reads one segment
+    # of a backup; after 8 min and 8 reads without them, the recording moves
+    # to a backup that showed them. A pre-game show trips none of it on its
+    # own: the move needs a backup that shows the teams.
+    SCOREBUG_FAST_INTERVAL_SEC = 30.0
+    BUG_BACKUPS_AFTER_SEC = 120.0
+    BUG_SWITCH_AFTER_SEC = 480.0
+    BUG_SWITCH_MIN_READS = 8
+    BUG_SAMPLE_SEC = 15.0
+    BUG_SAMPLE_OCR_SEC = 20.0
+    BUG_FRESH_SEC = 600.0
+    BUG_MAX_SWITCHES = 2
     LOSS_BURST_COUNT = 3
     LOSS_BURST_WINDOW_SEC = 300.0
     ALERT_INTERVAL_SEC = 900.0
@@ -1644,13 +1670,97 @@ class StreamFailoverRecorder:
         worse than before the checks existed."""
         n = len(self.candidates)
         here = self.current_candidate_index
+        self._last_pick_confirmed = False
+        if self.bug_switch:
+            # The right game first: a backup that has shown the teams.
+            confirmed = self._confirmed_backup()
+            if confirmed is not None:
+                self._last_pick_confirmed = True
+                return confirmed
         for step in range(1, n):
             i = (here + step) % n
             if self.standby_state(self.candidates[i]) not in ("dead", "wrong_game"):
                 return i
         return (here + 1) % n
 
-    def check_standby(self, index: int) -> str:
+    def _backup_key(self, candidate: CandidateStream) -> str:
+        return self._candidate_key(candidate) or quality.source_key(candidate.standby_m3u8)
+
+    def _confirmed_backup(self, fresh_since: Optional[float] = None) -> Optional[int]:
+        """The first other candidate, in cycle order, whose feed has shown the
+        teams (on screen while recorded, or in a standby sample; at or after
+        `fresh_since` when given) and whose last standby check found it
+        answering on that feed; None if there is none."""
+        n = len(self.candidates)
+        here = self.current_candidate_index
+        here_key = self._candidate_key(self.candidates[here]) if 0 <= here < n else ""
+        with self._bug_lock:
+            seen = ({k for k, t in self._bug_seen_at.items() if t >= fresh_since}
+                    if fresh_since is not None else set(self._bug_seen_keys))
+        for step in range(1, n):
+            i = (here + step) % n
+            c = self.candidates[i]
+            key = quality.source_key(c.standby_m3u8) or self._candidate_key(c)
+            if (key and key in seen and key != here_key and key not in self.wrong_sources
+                    and self.standby_state(c) == "alive"):
+                return i
+        return None
+
+    def _bug_wants_backups(self, now: float) -> bool:
+        """Sample backups for the teams: hockey, and the source being recorded
+        has gone BUG_BACKUPS_AFTER_SEC without showing them."""
+        if (not self.bug_switch or self._bug_off or not self._bug_words
+                or self.status != "recording" or self.is_rebroadcast):
+            return False
+        with self._bug_lock:
+            return (self._bug_since is not None and self._bug_key not in self._bug_seen_keys
+                    and now - self._bug_since >= self.BUG_BACKUPS_AFTER_SEC)
+
+    def _next_sample_index(self) -> Optional[int]:
+        """The next backup (round-robin) whose feed has not shown the teams."""
+        n = len(self.candidates)
+        with self._bug_lock:
+            seen = set(self._bug_seen_keys)
+        for step in range(n):
+            i = (self._bug_sample_next + step) % n
+            c = self.candidates[i]
+            if i == self.current_candidate_index or self.standby_state(c) == "dead":
+                continue
+            key = quality.source_key(c.standby_m3u8) or self._candidate_key(c)
+            if key and key in seen:
+                continue
+            self._bug_sample_next = i + 1
+            return i
+        return None
+
+    def _check_bug_switch(self, now: float) -> None:
+        """Move off a source that has not shown the teams in
+        BUG_SWITCH_AFTER_SEC (and BUG_SWITCH_MIN_READS reads) to a backup that
+        has. A plain switch, not a wrong-game mark: a channel that aired
+        something else before the game is often fine later (2026-12-14)."""
+        if (not self._bug_wants_backups(now) or self._manual_target_index is not None
+                or self._bug_switches >= self.BUG_MAX_SWITCHES):
+            return
+        with self._bug_lock:
+            if (now - (self._bug_since or now) < self.BUG_SWITCH_AFTER_SEC
+                    or self._bug_reads < self.BUG_SWITCH_MIN_READS):
+                return
+            minutes = int((now - (self._bug_since or now)) // 60)
+        target = self._confirmed_backup(fresh_since=now - self.BUG_FRESH_SEC)
+        if target is None:
+            return
+        here = self.candidates[self.current_candidate_index].name
+        there = self.candidates[target].name
+        body = (f"{here} has not shown the teams in {minutes} min; {there} showed them "
+                f"in the last {int(self.BUG_FRESH_SEC // 60)} min. Switching to {there}; "
+                "a few seconds are lost at the switch.")
+        if self._manual_target_index is not None or not self.switch_to_candidate(target, why=body):
+            return      # the operator (or the loop) got there first
+        self._bug_switches += 1
+        self._log(body, "WARN")
+        self._alert("PVArr — Switched to the source showing the game", body)
+
+    def check_standby(self, index: int, teams: bool = False) -> str:
         """Probe one backup without touching it: the probe runs on a copy, so
         the recording loop's candidate (which it may enter at any moment) never
         sees half-written fields. Light: no segment download, no yt-dlp.
@@ -1680,6 +1790,8 @@ class StreamFailoverRecorder:
             levels = usable_variants(copy.m3u8_url, result.get("variants") or [])
             live.declared_kbps = levels[0]["kbps"] if levels else None
             self._note_title(live, result.get("page_title") or "", recording=False)
+            if teams and state == "alive":
+                self._sample_teams(live, copy, result)
         before = self.standby_state(live)
         if copy.m3u8_url:
             live.standby_m3u8 = copy.m3u8_url
@@ -1689,6 +1801,33 @@ class StreamFailoverRecorder:
                     "wrong_game": "plays the stream marked as the wrong game"}[state]
             self._log(f"Standby check: {live.name} {word}.", "WARN" if state != "alive" else "INFO")
         return state
+
+    def _sample_teams(self, live: CandidateStream, copy: CandidateStream,
+                      result: Dict[str, Any]) -> None:
+        """Read the score bug on one segment of a backup (bug_switch). A hit
+        confirms its feed, like a sighting while recording: it is not sampled
+        again, and _check_bug_switch may move to it. No hit says nothing."""
+        key = self._candidate_key(copy)
+        with self._bug_lock:
+            if not key or key in self._bug_seen_keys or not self._bug_words:
+                return
+        # Private addresses only for a link that is itself private, as the
+        # event-page ranking does (aggregator: allow_private).
+        data = quality.sample(result, time.monotonic() + self.BUG_SAMPLE_SEC,
+                              allow_private=is_private_url(live.url))
+        if not data or not self.is_running:
+            return
+        try:
+            text = scorebug.read_segment_letters(data, budget=self.BUG_SAMPLE_OCR_SEC)
+        except scorebug.OcrFailed:
+            return
+        seen = scorebug.matches(text or "", self._bug_words)
+        if seen:
+            with self._bug_lock:
+                self._bug_seen_keys.add(key)
+                self._bug_seen_at[key] = time.time()
+            self._log(f"Standby check: {live.name} shows the teams "
+                      f"(score bug shows {', '.join(sorted(seen))}).")
 
     def rate_mbps(self) -> Optional[float]:
         """Stream rate over the monitor's samples (~60 s), in Mbit/s."""
@@ -1828,7 +1967,9 @@ class StreamFailoverRecorder:
             key, gen, since, floor = self._bug_key, self._bug_gen, self._bug_since, self._bug_floor
             if since is None or key in self._bug_seen_keys or now < self._bug_next:
                 return
-            self._bug_next = now + self.SCOREBUG_INTERVAL_SEC
+            fast = self.bug_switch and now - since < self.SCOREBUG_WINDOW_SEC
+            self._bug_next = now + (self.SCOREBUG_FAST_INTERVAL_SEC if fast
+                                    else self.SCOREBUG_INTERVAL_SEC)
         if self._bug_words is None:
             try:
                 self._bug_words = scorebug.team_words(*self.expected_teams)
@@ -1863,6 +2004,7 @@ class StreamFailoverRecorder:
             self._bug_reads += 1
             if seen:
                 self._bug_seen_keys.add(key)
+                self._bug_seen_at[key] = now
             elif (self._bug_reads >= self.SCOREBUG_MIN_READS
                     and now - since >= self.SCOREBUG_WINDOW_SEC
                     and key not in self._bug_alerted):
@@ -1950,7 +2092,8 @@ class StreamFailoverRecorder:
         """Side thread for the life of the recording: samples the write rate,
         watches for bursts of lost segments, and probes the backups now and
         then so a failover goes to one that answers. Its only children are the
-        score-bug check's short FFmpeg/Tesseract runs (bounded, under nice)."""
+        score-bug check's short FFmpeg/Tesseract runs (bounded, under nice), on
+        the recording's own file or, with bug_switch, one backup segment per round."""
         next_standby = time.time() + self.STANDBY_INTERVAL_SEC / 3
         failed_logged = False
         while self.is_running and not self._stop_event.wait(self.MONITOR_TICK_SEC):
@@ -1968,6 +2111,10 @@ class StreamFailoverRecorder:
                 self._check_score_bug(now)
                 if len(self.candidates) > 1 and now >= next_standby:
                     next_standby = now + self.STANDBY_INTERVAL_SEC
+                    # One backup's segment read per round, in turn: each costs a
+                    # download and a few seconds of OCR on this thread.
+                    teams = self._bug_wants_backups(now)
+                    sample_at = self._next_sample_index() if teams else None
                     for i in range(len(self.candidates)):
                         if not self.is_running:
                             return
@@ -1978,7 +2125,8 @@ class StreamFailoverRecorder:
                                 or (c.standby == "dead"
                                     and now - c.standby_at < 2 * self.STANDBY_INTERVAL_SEC)):
                             continue
-                        self.check_standby(i)
+                        self.check_standby(i, teams=(i == sample_at))
+                self._check_bug_switch(time.time())
             except Exception as exc:
                 if not failed_logged:
                     failed_logged = True
@@ -2973,7 +3121,9 @@ class StreamFailoverRecorder:
                 next_index = self._next_candidate_index()
                 # A single-candidate session wraps onto itself, which is what
                 # gives it retries at all rather than one attempt and out.
-                wrapped = next_index <= self.current_candidate_index
+                # A jump back to a backup that showed the teams is no lap.
+                wrapped = (next_index <= self.current_candidate_index
+                           and not self._last_pick_confirmed)
 
             if wrapped:
                 if not self._lap_had_data:

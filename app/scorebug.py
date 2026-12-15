@@ -130,16 +130,30 @@ def read_letters(path: str, floor: int = 0, budget: float = BUDGET_SEC) -> Optio
     frame, out of time): not a verdict. Raises OcrFailed when a frame was
     decoded and Tesseract still failed on every strip.
     """
+    if not find_executable("tesseract"):
+        return None
+    deadline = time.monotonic() + budget
+    tail = _tail(path, floor)
+    if not tail:
+        return None
+    return _letters(tail, deadline)
+
+
+def read_segment_letters(data: bytes, budget: float = BUDGET_SEC) -> Optional[str]:
+    """As read_letters, for the MPEG-TS bytes of one downloaded segment (a
+    backup's, app/quality.sample) instead of the recording's own file."""
+    if not data or not find_executable("tesseract"):
+        return None
+    return _letters(data[-TAIL_BYTES:], time.monotonic() + budget)
+
+
+def _letters(tail: bytes, deadline: float) -> Optional[str]:
     ffmpeg = find_executable("ffmpeg") or "ffmpeg"
     tesseract = find_executable("tesseract")
     if not tesseract:
         return None
-    deadline = time.monotonic() + budget
     nice = find_executable("nice")
     prefix = [nice, "-n", "10"] if nice else []
-    tail = _tail(path, floor)
-    if not tail:
-        return None
     # The first keyframe in the tail, as one PNG on a pipe: keyframes only are
     # decoded, the format is forced and only the pipe protocol is allowed (the
     # bytes come from a remote stream), and the frame is capped at 1080p.

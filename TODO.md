@@ -80,6 +80,42 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
     Deployed to the test bed mid-game from `main` (sponsor's request); live proof
     on the next scheduled game.
 
+## Score-bug switch, hockey (2026-12-14)
+- Symptom: the first ~30 min of a hockey recording were another sport. Pick 1 relayed a
+  channel airing other programming before the game (the same feed carried the game later);
+  the score-bug check warned at 20 min but only warns. Pick 1 then froze, pick 2 ran 7 min
+  (also not the game), and only then did pick 3 take over. Pick 3 carried the game from the
+  start (the event id in its playlist matched the schedule) but was ranked last.
+- [COMPLETED] **Built:** with `tags.is_hockey` on the recording's sport, an unconfirmed
+  source is read every 30 s for its first 20 min; after 2 min each standby round also reads
+  the score bug on one recent segment of one backup, in turn (`quality.sample`,
+  `scorebug.read_segment_letters`). After 8 min and 8 reads without the teams, the recording
+  switches to an answering backup that showed them in the last 10 min (plain switch, not a
+  Wrong Game mark; at most 2 per recording). Failover prefers a backup that has shown the
+  teams, and a jump back to one does not count as a lap. Pick-time OCR in the ranking was
+  considered and dropped: picks run before puck drop, and the ranking budget is tight.
+  - Proven by `TestBugSwitch` (13 tests: the field timeline switches after 8 min and not
+    before, no switch without a confirmed backup, a confirmed or non-hockey source is left
+    alone, a dead or stale backup is no target, the cap, one sample per round in turn, a
+    private address refused for a public link, the segment sampler).
+  - Design review (Architect, Security, DevOps; 2026-12-14), acted on before commit:
+    switches could repeat every ~10 min all game against a backup seen once (now: fresh
+    sightings only, 2 per recording); sampling every backup every round blocked the monitor
+    thread for minutes and cost 1-3 Mbps (now one backup per round, ~0.5 Mbps); fast reads
+    for the whole game (now the first 20 min); the sample fetched private addresses for a
+    public link (now refused, as in the ranking); a monitor-thread switch could override an
+    operator's switch in between (now checked again right before switching).
+  - Cost: about 7% of one core per recording for the first 20 min while unconfirmed, one
+    segment download per 90 s while unconfirmed; nothing once the teams are seen.
+  - Real FFmpeg and Tesseract in the container, `read_segment_letters` on 6 MB slices of
+    the field recording: 2-3 s per read, but the teams matched on only 1 of 20 slices
+    across the game (the 2026-11-28 broadcast read 14 of 22). On a broadcast like this
+    the switch is safe (it needs a backup that showed the teams) but would rarely fire.
+  - [PENDING] Find out why this broadcast's score bug reads so poorly (needs a look at
+    frames, with the sponsor's OK) and tune the crops or filters on those frames.
+  - [PENDING] Field proof on the next hockey games: time from puck drop to "shows the
+    teams" on a backup, and no switch away from a right-game source.
+
 ## Score-bug check (2026-11-28)
 - Symptom: a hockey recording spent about 40 min on a regional network's channel while
   that channel aired other programmes (a card game, then a boxing replay). Every link

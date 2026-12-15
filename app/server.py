@@ -1000,6 +1000,7 @@ def _launch_session(record: Dict[str, Any], port: int) -> StreamFailoverRecorder
         end_time=record.get("end_time"),
         expected_teams=((record.get("naming") or {}).get("team_a", ""),
                         (record.get("naming") or {}).get("team_b", "")),
+        bug_switch=tags.is_hockey((record.get("naming") or {}).get("sport", "")),
         max_hours=record.get("max_hours", _max_hours()),
     )
     if record.get("started_at"):

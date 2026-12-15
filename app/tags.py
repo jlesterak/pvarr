@@ -228,6 +228,15 @@ def find_team(name: str) -> List[tuple]:
 
 
 @lru_cache(maxsize=256)
+def is_hockey(sport: str) -> bool:
+    """A recording's sport field (a league id or alias) names a hockey league.
+    The score-bug switch (Recorder.bug_switch) is calibrated on hockey only."""
+    s = (sport or "").strip().lower()
+    return bool(s) and any(lg["espn"].startswith("hockey/")
+                           and (s == lg["id"].lower() or s in lg["aliases"])
+                           for lg in LEAGUES)
+
+
 def team_spellings(name: str) -> Tuple[frozenset, frozenset]:
     """(names, codes) the snapshot has for the team(s) `name` may mean.
 
