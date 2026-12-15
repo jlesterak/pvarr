@@ -516,6 +516,19 @@ def sample(res: Dict[str, Any], deadline: float, allow_private: bool = True) -> 
                 pass
 
 
+def carries_id(m3u8_url: str, game_id: str) -> bool:
+    """The playlist's path names `game_id` as a whole number (not inside a
+    longer run of digits or letters). The query is left out: tokens there
+    are random and can contain anything."""
+    if not game_id or not m3u8_url:
+        return False
+    try:
+        path = urlsplit(m3u8_url).path
+    except ValueError:
+        return False
+    return re.search(rf"(?<![0-9A-Za-z]){re.escape(game_id)}(?![0-9A-Za-z])", path) is not None
+
+
 def _is_ip(host: str) -> bool:
     try:
         ipaddress.ip_address(host)

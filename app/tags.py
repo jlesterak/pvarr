@@ -32,6 +32,7 @@ import re
 import sys
 import tempfile
 import unicodedata
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -291,6 +292,64 @@ class ESPNProvider(TeamProvider):
 
     def teams(self, league: Dict) -> List[List[str]]:
         return parse_espn_teams(self.fetch(league["espn"]))
+
+    def scoreboard(self, path: str, date: str) -> Dict:
+        """One day's games for a league path, `date` as YYYYMMDD."""
+        import requests
+        resp = requests.get(f"{self.BASE}/{path}/scoreboard", params={"dates": date},
+                            timeout=GAME_ID_TIMEOUT_SEC)
+        resp.raise_for_status()
+        return resp.json()
+
+
+GAME_ID_TIMEOUT_SEC = 10
+
+
+def find_game_id(payload: Dict, team_a: str, team_b: str) -> Optional[str]:
+    """The id of the game between the two teams in one day's schedule, or
+    None. Teams match by full name after folding; the id must be 5+ digits
+    (shorter numbers are everywhere in URLs and prove nothing)."""
+    want = {_fold(team_a), _fold(team_b)}
+    if len(want) != 2 or "" in want:
+        return None
+    for event in (payload or {}).get("events") or []:
+        for comp in event.get("competitions") or []:
+            names = set()
+            for side in comp.get("competitors") or []:
+                team = side.get("team") or {}
+                names.add(_fold(team.get("displayName") or ""))
+                names.add(_fold(f"{team.get('location') or ''} {team.get('name') or ''}"))
+            gid = str(event.get("id") or "")
+            if want <= names and gid.isdigit() and len(gid) >= 5:
+                return gid
+    return None
+
+
+def game_id(sport: str, team_a: str, team_b: str, when: float,
+            provider: Optional["ESPNProvider"] = None) -> Optional[str]:
+    """The scheduled game's id from the public schedule (the team-list
+    provider), for a recording around `when` (epoch seconds); None when the
+    league or a team is unknown, the lookup fails, or no such game is listed.
+    A playlist whose path carries this id is that game (quality.carries_id).
+    At most four requests, each bounded by GAME_ID_TIMEOUT_SEC."""
+    league = resolve_league(sport)
+    if not league or not team_a or not team_b:
+        return None
+    provider = provider or ESPNProvider()
+    dates: List[str] = []
+    for t in (when, when + 3 * 3600):
+        for stamp in (time.localtime(t), time.gmtime(t)):
+            day = time.strftime("%Y%m%d", stamp)
+            if day not in dates:
+                dates.append(day)
+    for day in dates:
+        try:
+            found = find_game_id(provider.scoreboard(league["espn"], day), team_a, team_b)
+        except Exception:
+            continue
+        if found:
+            return found
+    return None
 
 
 def parse_espn_teams(payload: Dict) -> List[List[str]]:

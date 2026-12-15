@@ -1025,6 +1025,21 @@ def _launch_session(record: Dict[str, Any], port: int) -> StreamFailoverRecorder
     if 0 < resume_index < len(recorder.candidates):
         recorder.current_candidate_index = resume_index
 
+    # The scheduled game's id (tags.game_id): a feed whose playlist carries it
+    # is the right game. From the schedule's scan when it had one, else looked
+    # up here on a daemon thread (a manual start, a resume after a restart).
+    recorder.game_id = str(record.get("game_id") or "")
+    naming = record.get("naming") or {}
+    if (not recorder.game_id and not record.get("rebroadcast")
+            and naming.get("team_a") and naming.get("team_b")):
+        def _find_game() -> None:
+            gid = _lookup_game_id(str(naming.get("sport") or ""), str(naming["team_a"]),
+                                  str(naming["team_b"]))
+            if gid:
+                recorder.game_id = gid
+                record["game_id"] = gid
+        threading.Thread(target=_find_game, name="pvarr-gameid", daemon=True).start()
+
     session_store.save(record)
     active_recorders[recording_id] = recorder
     # Hung on the recorder rather than kept in a second dict beside
@@ -1342,6 +1357,7 @@ def _start_session(
     duration_minutes: Optional[float],
     end_time: Optional[float],
     event_page: Optional[Dict[str, str]] = None,
+    game_id: str = "",
 ):
     """Validate, reserve an output name, and launch one recording.
 
@@ -1470,6 +1486,8 @@ def _start_session(
                 "output_dir": str(resolved_output_dir or ""),
             },
         )
+        if game_id:
+            record["game_id"] = str(game_id)
         recorder = _launch_session(record, port)
     finally:
         if recorder is None:
@@ -2085,12 +2103,22 @@ def _track_schedule_task(job_id: str, coro) -> "asyncio.Task":
     return task
 
 
+def _lookup_game_id(sport: str, team_a: str, team_b: str) -> str:
+    """tags.game_id for a game around now, "" on any miss. Blocking (network):
+    call it from a worker thread only."""
+    try:
+        return tags.game_id(sport, team_a, team_b, time.time()) or ""
+    except Exception:
+        return ""
+
+
 def _scan_in_daemon_thread(name: str, agg_url: str, cookie: Optional[str],
                            user_agent: Optional[str], fs_retry: bool = False,
                            scan=None, exclude: Iterable[str] = (),
                            start_waiting: bool = False,
                            reject_sources: Iterable[str] = (),
-                           wide: bool = False) -> "asyncio.Future":
+                           wide: bool = False, game_id: str = "",
+                           game: Optional[Tuple[str, str, str]] = None) -> "asyncio.Future":
     """Run aggregator.find_streams (or `scan`, same signature) on a daemon
     thread; its result as a Future. `exclude` and `reject_sources` are passed
     on to find_streams. `wide`: the browser look goes as wide as with nothing
@@ -2125,6 +2153,14 @@ def _scan_in_daemon_thread(name: str, agg_url: str, cookie: Optional[str],
                 extra["exclude"] = list(exclude)
             if reject_sources:
                 extra["reject_sources"] = sorted(reject_sources)
+            # The scheduled game's id ranks a link carrying it first. `game`
+            # (sport, team A, team B) looks it up here, off the event loop;
+            # the result carries it on for the recording.
+            gid = game_id
+            if not gid and game and scan is None:
+                gid = _lookup_game_id(*game)
+            if gid:
+                extra["game_id"] = gid
             if wide and not idle:
                 # Kept wide throughout: the one recording running has no
                 # usable stream, so there is no failover to leave a page for.
@@ -2137,6 +2173,8 @@ def _scan_in_daemon_thread(name: str, agg_url: str, cookie: Optional[str],
                 agg_url, cookie=cookie, user_agent=user_agent,
                 abort=cleanup.shutting_down, **extra,
             )
+            if gid and isinstance(outcome, dict):
+                outcome["game_id"] = gid
             setter = future.set_result
         except BaseException as exc:  # handed to the awaiting task, not lost
             outcome, setter = exc, future.set_exception
@@ -2198,7 +2236,8 @@ async def _rescan_event_page(recording_id: str, manual: bool) -> None:
                     # found, so the browser look runs for a feed that is not;
                     # and goes wide when every candidate is on such a feed.
                     reject_sources=set(recorder.wrong_sources),
-                    wide=recorder.all_candidates_rejected())
+                    wide=recorder.all_candidates_rejected(),
+                    game_id=getattr(recorder, "game_id", "") or "")
             finally:
                 _aggregate_holder = None
         if (result or {}).get("picked"):
@@ -2313,7 +2352,9 @@ async def _run_schedule(job: Dict[str, Any]) -> None:
                 try:
                     result = await _scan_in_daemon_thread(
                         job_id, job["agg_url"], job.get("agg_cookie") or None,
-                        job.get("agg_user_agent") or None, start_waiting=True)
+                        job.get("agg_user_agent") or None, start_waiting=True,
+                        game=(str(job.get("sport") or ""), str(job.get("team_a") or ""),
+                              str(job.get("team_b") or "")))
                 finally:
                     _aggregate_holder = None
     except asyncio.CancelledError:
@@ -2398,6 +2439,7 @@ async def _run_schedule(job: Dict[str, Any]) -> None:
             event_page=({"url": job["agg_url"], "cookie": job.get("agg_cookie") or "",
                          "user_agent": job.get("agg_user_agent") or ""}
                         if job.get("agg_url") else None),
+            game_id=str((result or {}).get("game_id") or ""),
         )
     except HTTPException as exc:
         # A refusal (507 disk floor, bad output dir) is final: retrying would

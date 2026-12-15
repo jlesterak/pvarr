@@ -13522,6 +13522,143 @@ class TestBugSwitch(unittest.TestCase):
                                              time.monotonic() + 10))
 
 
+class TestGameId(unittest.TestCase):
+    """The scheduled game's id (tags.game_id). Field case 2026-12-14: a
+    preferred network's channel feed aired another sport before the game and
+    again mid-game, while one backup's playlist path carried the game's id
+    from the public schedule; nothing used it, and a step down to a 360p
+    backup had no way back up."""
+
+    GID = "555123456"
+
+    def payload(self, gid="555123456", home="Colorado Avalanche", away="San Jose Sharks"):
+        def team(name):
+            loc, _, nick = name.rpartition(" ")
+            return {"team": {"displayName": name, "location": loc, "name": nick}}
+        return {"events": [
+            {"id": "555000001", "competitions": [{"competitors": [
+                team("Boston Bruins"), team("Detroit Red Wings")]}]},
+            {"id": gid, "competitions": [{"competitors": [team(home), team(away)]}]}]}
+
+    def test_find_game_id_matches_both_teams_by_full_name(self):
+        p = self.payload()
+        self.assertEqual(tags.find_game_id(p, "San Jose Sharks", "Colorado Avalanche"), self.GID)
+        self.assertIsNone(tags.find_game_id(p, "San Jose Sharks", "Boston Bruins"))
+        self.assertIsNone(tags.find_game_id(self.payload(gid="123"), "San Jose Sharks",
+                                            "Colorado Avalanche"))     # too short to prove anything
+
+    def test_game_id_survives_a_failing_lookup_and_tries_the_next_day(self):
+        calls = []
+
+        class Provider:
+            def scoreboard(inner, path, day):
+                calls.append(day)
+                if len(calls) == 1:
+                    raise OSError("timeout")
+                return self.payload()
+        gid = tags.game_id("NHL", "San Jose Sharks", "Colorado Avalanche", time.time(),
+                           provider=Provider())
+        self.assertEqual(gid, self.GID)
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertIsNone(tags.game_id("No Such League", "A", "B", time.time(), provider=Provider()))
+
+    def test_carries_id_whole_number_in_the_path_only(self):
+        self.assertTrue(quality.carries_id(f"https://h.example/live/event-{self.GID}/index.m3u8", self.GID))
+        self.assertTrue(quality.carries_id(f"https://h.example/{self.GID}.m3u8", self.GID))
+        self.assertFalse(quality.carries_id(f"https://h.example/live/9{self.GID}/i.m3u8", self.GID))
+        self.assertFalse(quality.carries_id(f"https://h.example/live/i.m3u8?t={self.GID}", self.GID))
+        self.assertFalse(quality.carries_id(f"https://h.example/live/x{self.GID}/i.m3u8", self.GID))
+
+    def test_a_link_carrying_the_game_id_outranks_a_preferred_channel(self):
+        links = [f"https://s{i}.example/live" for i in range(3)]
+        playlists = {links[0]: "https://a.example/ch/channel7.json",
+                     links[1]: "https://b.example/hls/other.m3u8",
+                     links[2]: f"https://c.example/live/event-{self.GID}/index.m3u8"}
+        labels = {links[0]: "Site A 1080p Network A", links[1]: "Site B", links[2]: "Site C"}
+        same = {"measured": True, "height": 720, "fps": 60, "kbps": 3000, "headroom": 3.0}
+        out = aggregator.pick_first_working(
+            links, probe_fn=lambda u: {"ok": True, "segment_ok": True, "m3u8_url": playlists[u],
+                                       "message": "ok"},
+            gather=6, measure_fn=lambda res, deadline: dict(same), labels=labels,
+            keywords=["network a"], game_id=self.GID)
+        order = [p["url"] for p in out["picked"]]
+        self.assertEqual(order[0], links[2])
+        self.assertTrue(out["picked"][0]["proven"])
+        self.assertFalse(out["picked"][0]["preferred"])
+        self.assertEqual(order[1], links[0])          # the keyword still ranks the rest
+
+    def make(self):
+        tmp = tempfile.mkdtemp(prefix="pvarr-gid-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.alerts = []
+        rec = StreamFailoverRecorder(
+            "test-id", ["http://a.example/ch.m3u8", "http://b.example/b.m3u8",
+                        "http://c.example/c.m3u8"],
+            str(Path(tmp) / "out.ts"),
+            on_alert_callback=lambda rid, title, body: self.alerts.append(title),
+            expected_teams=("San Jose Sharks", "Colorado Avalanche"))
+        rec.status = "recording"
+        rec.game_id = self.GID
+        rec.candidates[0].m3u8_url = "http://a.example/ch/channel7.json"
+        rec.current_candidate_index = 0
+        rec._on_first_data(rec.candidates[0])
+        for i, path in ((1, "/hls/b/index.m3u8"), (2, f"/live/event-{self.GID}/index.m3u8")):
+            c = rec.candidates[i]
+            c.standby, c.standby_at = "alive", time.time()
+            c.standby_m3u8 = f"http://{'bc'[i - 1]}.example{path}"
+        return rec
+
+    def test_a_channel_feed_gives_way_to_the_proven_backup(self):
+        rec = self.make()
+        t0 = rec._bug_since
+        rec._check_game_switch(t0 + 60)
+        self.assertIsNone(rec._manual_target_index)            # a moment first
+        rec._check_game_switch(t0 + 130)
+        self.assertEqual(rec._manual_target_index, 2)
+        self.assertEqual(self.alerts, ["PVArr — Switched to the scheduled game"])
+        self.assertEqual(rec.wrong_sources, set())
+
+    def test_a_feed_showing_the_teams_now_stays_until_the_sighting_goes_stale(self):
+        rec = self.make()
+        t0 = rec._bug_since
+        rec._bug_seen_keys.add(rec._bug_key)
+        rec._bug_seen_at[rec._bug_key] = t0 + 30
+        rec._check_game_switch(t0 + 300)
+        self.assertIsNone(rec._manual_target_index)
+        rec._check_game_switch(t0 + 30 + rec.BUG_FRESH_SEC + 130)
+        self.assertEqual(rec._manual_target_index, 2)
+
+    def test_a_proven_source_is_left_alone_and_not_read(self):
+        rec = self.make()
+        rec.candidates[0].m3u8_url = f"http://a.example/live/event-{self.GID}/x.m3u8"
+        rec._check_game_switch(rec._bug_since + 3600)
+        self.assertIsNone(rec._manual_target_index)
+        from app import scorebug
+        with patch.object(scorebug, "read_letters") as read:
+            rec._check_score_bug(rec._bug_since + 3600)
+        read.assert_not_called()
+
+    def test_failover_goes_to_the_proven_backup_first(self):
+        rec = self.make()
+        self.assertEqual(rec._next_candidate_index(), 2)
+        rec.game_id = ""
+        self.assertEqual(rec._next_candidate_index(), 1)
+
+    def test_a_dead_or_marked_proven_backup_is_no_target_and_switches_are_capped(self):
+        rec = self.make()
+        rec.candidates[2].standby = "dead"
+        rec._check_game_switch(rec._bug_since + 600)
+        self.assertIsNone(rec._manual_target_index)
+        rec.candidates[2].standby = "alive"
+        rec.wrong_sources.add(quality.source_key(rec.candidates[2].standby_m3u8))
+        rec._check_game_switch(rec._bug_since + 600)
+        self.assertIsNone(rec._manual_target_index)
+        rec.wrong_sources.clear()
+        rec._game_switches = rec.GAME_MAX_SWITCHES
+        rec._check_game_switch(rec._bug_since + 600)
+        self.assertIsNone(rec._manual_target_index)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

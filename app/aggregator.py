@@ -532,6 +532,7 @@ def pick_first_working(
     still_idle: Optional[Callable[[], bool]] = None,
     labels: Optional[Dict[str, str]] = None,
     keywords: Sequence[str] = (),
+    game_id: str = "",
 ) -> Dict[str, Any]:
     """Probe links concurrently; keep the first `pick` that work, in link order.
 
@@ -575,8 +576,17 @@ def pick_first_working(
         return quality.preference(labels.get(links[i], ""), links[i], words) if words else 0
     floor = quality.preferred_floor()
 
+    def proven(i: int) -> bool:
+        return bool(game_id) and i in results and quality.carries_id(
+            results[i].get("m3u8_url", ""), game_id)
+
     def ranked_pref(i: int) -> int:
-        """pref(i), unless measured below the preferred floor: then no preference."""
+        """pref(i), unless measured below the preferred floor: then no
+        preference. A playlist carrying the scheduled game's id (`game_id`)
+        outranks every keyword: a channel name says which network, not which
+        game (a network can air another sport before or after it)."""
+        if proven(i):
+            return -1
         p = pref(i)
         if p < len(words) and not quality.meets_floor(measured.get(i, {}), floor):
             return len(words)
@@ -664,7 +674,7 @@ def pick_first_working(
         # Blockier than the best of its tier: a re-encode, ranked after the
         # clean ones (quality.mark_soft).
         quality.mark_soft(measured)
-    if measured or words:
+    if measured or words or game_id:
         # Stable sort: equal scores keep page order.
         working.sort(key=lambda i: quality.score(measured.get(i, {}), ranked_pref(i)))
     keys = {i: quality.source_key(results[i].get("m3u8_url", "")) for i in working}
@@ -692,7 +702,8 @@ def pick_first_working(
             "via": res.get("via", ""),
             "message": message,
             "label": labels.get(links[i], ""),
-            "preferred": bool(words) and ranked_pref(i) < len(words),
+            "preferred": bool(words) and 0 <= ranked_pref(i) < len(words),
+            "proven": proven(i),
             **({"quality": q} if q else {}),
         })
     for i, url in enumerate(links):
@@ -959,6 +970,7 @@ def find_streams(
     start_waiting: bool = False,
     still_idle: Optional[Callable[[], bool]] = None,
     reject_sources: Iterable[str] = (),
+    game_id: str = "",
 ) -> Dict[str, Any]:
     """The whole job: aggregator URL in, up to three working candidates out.
 
@@ -967,6 +979,8 @@ def find_streams(
     `reject_sources` are feeds (quality.source_key) the operator marked as the
     wrong game: a link playing one never counts as working, so the search,
     the browser look included, goes on for a feed that is not marked.
+    `game_id` is the scheduled game's id (tags.game_id): a link whose playlist
+    path carries it ranks first among those that keep up.
     `idle` says nothing is recording, which lets the browser sidecar look at
     more of the page; `start_waiting` and `still_idle` rein that in (see
     pick_first_working).
@@ -1043,7 +1057,7 @@ def find_streams(
     chosen = pick_first_working(links, probe_fn=probe_fn, abort=abort,
                                 gather=GATHER, measure_fn=measure, second_fn=second, idle=idle,
                                 start_waiting=start_waiting, still_idle=still_idle,
-                                labels=labels, keywords=keywords)
+                                labels=labels, keywords=keywords, game_id=game_id)
     result.update(picked=chosen["picked"], tried=chosen["tried"])
     result["ok"] = bool(chosen["picked"])
     n = len(chosen["picked"])

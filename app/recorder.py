@@ -768,6 +768,11 @@ class StreamFailoverRecorder:
         self._bug_switches = 0
         self._bug_sample_next = 0          # round-robin: one backup per standby round
         self._last_pick_confirmed = False
+        # The scheduled game's id from the public schedule (tags.game_id), set
+        # by the server, possibly after the start. A feed whose playlist path
+        # carries it is the game (quality.carries_id), whatever the channel.
+        self.game_id = ""
+        self._game_switches = 0
         # Per-URL header overrides from the dashboard's "advanced" fields, keyed
         # by URL rather than position so an empty backup slot cannot shift them
         # onto the wrong candidate.
@@ -1652,6 +1657,11 @@ class StreamFailoverRecorder:
     BUG_SAMPLE_OCR_SEC = 20.0
     BUG_FRESH_SEC = 600.0
     BUG_MAX_SWITCHES = 2
+    # A source not proven by the game id gives way to an answering backup that
+    # is, once it has run this long (a proven feed that just froze gets a
+    # moment), at most GAME_MAX_SWITCHES times per recording.
+    GAME_SWITCH_AFTER_SEC = 120.0
+    GAME_MAX_SWITCHES = 4
     LOSS_BURST_COUNT = 3
     LOSS_BURST_WINDOW_SEC = 300.0
     ALERT_INTERVAL_SEC = 900.0
@@ -1671,6 +1681,10 @@ class StreamFailoverRecorder:
         n = len(self.candidates)
         here = self.current_candidate_index
         self._last_pick_confirmed = False
+        proven = self._proven_backup()
+        if proven is not None:
+            self._last_pick_confirmed = True
+            return proven
         if self.bug_switch:
             # The right game first: a backup that has shown the teams.
             confirmed = self._confirmed_backup()
@@ -1683,8 +1697,70 @@ class StreamFailoverRecorder:
                 return i
         return (here + 1) % n
 
-    def _backup_key(self, candidate: CandidateStream) -> str:
-        return self._candidate_key(candidate) or quality.source_key(candidate.standby_m3u8)
+    def _proves_game(self, m3u8_url: str) -> bool:
+        return bool(self.game_id) and quality.carries_id(m3u8_url, self.game_id)
+
+    def _current_proven(self) -> bool:
+        here = self.current_candidate_index
+        return (0 <= here < len(self.candidates)
+                and self._proves_game(self.candidates[here].m3u8_url))
+
+    def _proven_backup(self) -> Optional[int]:
+        """The first other candidate, in cycle order, whose last standby check
+        found it answering on a playlist that carries the game id."""
+        if not self.game_id:
+            return None
+        n = len(self.candidates)
+        here = self.current_candidate_index
+        for step in range(1, n):
+            i = (here + step) % n
+            c = self.candidates[i]
+            if (self.standby_state(c) == "alive" and self._proves_game(c.standby_m3u8)
+                    and quality.source_key(c.standby_m3u8) not in self.wrong_sources):
+                return i
+        return None
+
+    def _bug_unconfirmed_since(self, now: float) -> Optional[float]:
+        """Since when the source being recorded has gone without a fresh sight
+        of the teams (BUG_FRESH_SEC); None while it has one, or before it
+        delivered. Call with _bug_lock held."""
+        since = self._bug_since
+        if since is None:
+            return None
+        seen = self._bug_seen_at.get(self._bug_key)
+        if seen is None:
+            return since
+        if now - seen < self.BUG_FRESH_SEC:
+            return None
+        return max(since, seen + self.BUG_FRESH_SEC)
+
+    def _check_game_switch(self, now: float) -> None:
+        """Move off a source that the game id does not prove (and that has not
+        freshly shown the teams) to an answering backup it does prove: a
+        channel feed can air another sport before, after or instead of the
+        game (2026-12-14), and a step down to a weak backup has no way back up
+        otherwise."""
+        if (not self.game_id or self.status != "recording" or self.is_rebroadcast
+                or self._manual_target_index is not None
+                or self._game_switches >= self.GAME_MAX_SWITCHES or self._current_proven()):
+            return
+        with self._bug_lock:
+            since = self._bug_unconfirmed_since(now)
+        if since is None or now - since < self.GAME_SWITCH_AFTER_SEC:
+            return
+        target = self._proven_backup()
+        if target is None:
+            return
+        here = self.candidates[self.current_candidate_index].name
+        there = self.candidates[target].name
+        body = (f"{there} plays the scheduled game (its playlist carries the game's id) and "
+                f"{here} cannot be shown to. Switching to {there}; a few seconds are lost "
+                "at the switch.")
+        if self._manual_target_index is not None or not self.switch_to_candidate(target, why=body):
+            return
+        self._game_switches += 1
+        self._log(body, "WARN")
+        self._alert("PVArr — Switched to the scheduled game", body)
 
     def _confirmed_backup(self, fresh_since: Optional[float] = None) -> Optional[int]:
         """The first other candidate, in cycle order, whose feed has shown the
@@ -1712,15 +1788,18 @@ class StreamFailoverRecorder:
         if (not self.bug_switch or self._bug_off or not self._bug_words
                 or self.status != "recording" or self.is_rebroadcast):
             return False
+        if self._current_proven():
+            return False
         with self._bug_lock:
-            return (self._bug_since is not None and self._bug_key not in self._bug_seen_keys
-                    and now - self._bug_since >= self.BUG_BACKUPS_AFTER_SEC)
+            since = self._bug_unconfirmed_since(now)
+        return since is not None and now - since >= self.BUG_BACKUPS_AFTER_SEC
 
     def _next_sample_index(self) -> Optional[int]:
-        """The next backup (round-robin) whose feed has not shown the teams."""
+        """The next backup (round-robin) whose feed has not freshly shown the teams."""
         n = len(self.candidates)
+        cutoff = time.time() - self.BUG_FRESH_SEC
         with self._bug_lock:
-            seen = set(self._bug_seen_keys)
+            seen = {k for k, t in self._bug_seen_at.items() if t >= cutoff}
         for step in range(n):
             i = (self._bug_sample_next + step) % n
             c = self.candidates[i]
@@ -1742,10 +1821,12 @@ class StreamFailoverRecorder:
                 or self._bug_switches >= self.BUG_MAX_SWITCHES):
             return
         with self._bug_lock:
-            if (now - (self._bug_since or now) < self.BUG_SWITCH_AFTER_SEC
-                    or self._bug_reads < self.BUG_SWITCH_MIN_READS):
+            since = self._bug_unconfirmed_since(now)
+            never_seen = self._bug_key not in self._bug_seen_keys
+            if (since is None or now - since < self.BUG_SWITCH_AFTER_SEC
+                    or (never_seen and self._bug_reads < self.BUG_SWITCH_MIN_READS)):
                 return
-            minutes = int((now - (self._bug_since or now)) // 60)
+            minutes = int((now - since) // 60)
         target = self._confirmed_backup(fresh_since=now - self.BUG_FRESH_SEC)
         if target is None:
             return
@@ -1809,7 +1890,8 @@ class StreamFailoverRecorder:
         again, and _check_bug_switch may move to it. No hit says nothing."""
         key = self._candidate_key(copy)
         with self._bug_lock:
-            if not key or key in self._bug_seen_keys or not self._bug_words:
+            fresh = self._bug_seen_at.get(key, 0.0) >= time.time() - self.BUG_FRESH_SEC
+            if not key or fresh or not self._bug_words:
                 return
         # Private addresses only for a link that is itself private, as the
         # event-page ranking does (aggregator: allow_private).
@@ -1963,11 +2045,19 @@ class StreamFailoverRecorder:
         if (self._bug_off or self.status != "recording" or self.is_rebroadcast
                 or not self.expected_teams or self._stop_event.is_set()):
             return
+        if self._current_proven():
+            return      # the game id already proves this source
         with self._bug_lock:
             key, gen, since, floor = self._bug_key, self._bug_gen, self._bug_since, self._bug_floor
-            if since is None or key in self._bug_seen_keys or now < self._bug_next:
+            # A source seen once is read again only where a switch can use it
+            # (hockey, or a known game id): a sighting goes stale after
+            # BUG_FRESH_SEC, since a channel can move on to other programmes.
+            rereads = self.bug_switch or bool(self.game_id)
+            if (since is None or now < self._bug_next
+                    or (key in self._bug_seen_keys and not rereads)):
                 return
-            fast = self.bug_switch and now - since < self.SCOREBUG_WINDOW_SEC
+            fast = (self.bug_switch and key not in self._bug_seen_keys
+                    and now - since < self.SCOREBUG_WINDOW_SEC)
             self._bug_next = now + (self.SCOREBUG_FAST_INTERVAL_SEC if fast
                                     else self.SCOREBUG_INTERVAL_SEC)
         if self._bug_words is None:
@@ -2002,15 +2092,17 @@ class StreamFailoverRecorder:
             if gen != self._bug_gen:
                 return          # the source changed during the read
             self._bug_reads += 1
+            first = bool(seen) and key not in self._bug_seen_keys
             if seen:
                 self._bug_seen_keys.add(key)
                 self._bug_seen_at[key] = now
-            elif (self._bug_reads >= self.SCOREBUG_MIN_READS
+            elif (key not in self._bug_seen_keys
+                    and self._bug_reads >= self.SCOREBUG_MIN_READS
                     and now - since >= self.SCOREBUG_WINDOW_SEC
                     and key not in self._bug_alerted):
                 self._bug_alerted.add(key)
                 alert = True
-        if seen:
+        if first:
             self._log(f"{name}: the teams are on screen (score bug shows {', '.join(sorted(seen))}).")
         elif alert:
             game = " vs ".join(t for t in self.expected_teams if t)
@@ -2127,6 +2219,7 @@ class StreamFailoverRecorder:
                             continue
                         self.check_standby(i, teams=(i == sample_at))
                 self._check_bug_switch(time.time())
+                self._check_game_switch(time.time())
             except Exception as exc:
                 if not failed_logged:
                     failed_logged = True

@@ -80,6 +80,33 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
     Deployed to the test bed mid-game from `main` (sponsor's request); live proof
     on the next scheduled game.
 
+## Game id from the public schedule (2026-12-14)
+- Symptom (same game as the score-bug switch below, later on): pick 1, a preferred
+  network's channel feed, carried the game for 40 min, froze, and on a manual switch back
+  was showing another sport again. The next backup froze and the recording sat on a 360p
+  backup with no way back up. One backup's playlist path carried the game's id from the
+  public schedule all along; it was proven right by hand and recorded the rest of the game
+  in 720p. The sponsor has seen preferred-channel-but-wrong-sport before.
+- [COMPLETED] **Built:** `tags.game_id` looks the game up in the team-list provider's
+  schedule (league, both teams, the day in local time and UTC, now and 3 h on; at most four
+  10 s requests, off the event loop). `quality.carries_id`: the id as a whole number in the
+  playlist path (never the query). Pick time: such a link ranks above every preferred
+  channel among those that keep up. Recording: failover goes to an answering proven backup
+  first; `_check_game_switch` moves off an unproven source after 2 min without a fresh
+  sighting of the teams (10 min), at most 4 times. Score-bug sightings now go stale where
+  a switch can use them (hockey, or a known id): a confirmed source is re-read every 2 min.
+  Scheduled scans pass the id to the recording; manual starts and resumes look it up on a
+  daemon thread.
+  - Proven by `TestGameId` (9 tests: schedule parsing, a failed lookup tries the next day,
+    whole-number path match, outranking a preferred channel, the field timeline's switch
+    and its 2-min wait, a fresh sighting holds and a stale one does not, a proven source is
+    left alone and not read, failover order, dead/marked targets and the cap) and a live
+    lookup for the field game: found, matched the backup's playlist, not the channel feed.
+  - [PENDING] Field proof: how often event pages offer a stream carrying the id.
+  - [PENDING] Streams with no id still rely on the score bug. Next idea if that is not
+    enough: compare a frame of an unproven source with one from a proven or confirmed
+    source (same picture = same game), which needs no team names and no OCR tuning.
+
 ## Score-bug switch, hockey (2026-12-14)
 - Symptom: the first ~30 min of a hockey recording were another sport. Pick 1 relayed a
   channel airing other programming before the game (the same feed carried the game later);

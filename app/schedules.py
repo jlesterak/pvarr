@@ -179,6 +179,8 @@ def describe_picks(result: Optional[Dict[str, Any]]) -> str:
         text = f"#{n} {host} {quality.summary(q) if q else 'unranked'}".rstrip()
         if pick.get("via") == "browser":
             text += " (found by the browser sidecar)"
+        if pick.get("proven"):
+            text += " [game id]"
         if pick.get("preferred"):
             text += " [preferred channel]"
         if pick.get("label"):
