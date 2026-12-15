@@ -11,6 +11,7 @@ Run:
     python3 -m unittest discover -v
 """
 
+import calendar
 import io
 import json
 import logging
@@ -13556,7 +13557,10 @@ class TestGameId(unittest.TestCase):
                 if len(calls) == 1:
                     raise OSError("timeout")
                 return self.payload()
-        gid = tags.game_id("NHL", "San Jose Sharks", "Colorado Avalanche", time.time(),
+        # 23:00 UTC: 3 h on is the next UTC day in any time zone, so there is a
+        # second date to try (CI runs in UTC, where local and UTC days agree).
+        late = calendar.timegm((2026, 12, 14, 23, 0, 0))
+        gid = tags.game_id("NHL", "San Jose Sharks", "Colorado Avalanche", late,
                            provider=Provider())
         self.assertEqual(gid, self.GID)
         self.assertGreaterEqual(len(calls), 2)
