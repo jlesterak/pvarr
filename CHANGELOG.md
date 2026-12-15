@@ -4,6 +4,11 @@ All notable changes to PVArr are listed here, in [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.24.1] - 2026-12-14
+
+### Fixed
+- Release build: a time-zone-dependent test failed on the UTC build runner, so no 0.24.0 image was published. 0.24.1 is 0.24.0 with that test fixed.
+
 ## [0.24.0] - 2026-12-14
 
 ### Added
