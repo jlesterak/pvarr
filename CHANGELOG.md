@@ -4,6 +4,15 @@ All notable changes to PVArr are listed here, in [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-14
+
+### Added
+- The scheduled game's id is looked up in the public schedule PVArr uses for team names (league and both teams known). A stream whose playlist path carries it ranks above every preferred channel among streams that keep up, failover goes to it first, and a recording on any other source moves to an answering one after 2 min without a fresh sight of the teams (at most 4 times per recording). This is also the way back up from a weak backup.
+- Hockey: an unconfirmed source is read every 30 s for its first 20 min, each standby round reads the score bug on one backup's segment in turn, and after 8 min without the teams the recording switches to a backup that showed them in the last 10 min (at most 2 per recording). Failover prefers a backup that showed the teams.
+
+### Changed
+- Score-bug sightings go stale after 10 min where a switch can use them (hockey, or a known game id): a confirmed source is read again every 2 min, since a channel can move on to other programmes.
+
 ## [0.23.0] - 2026-12-12
 
 ### Added

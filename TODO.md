@@ -81,6 +81,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
     on the next scheduled game.
 
 ## Game id from the public schedule (2026-12-14)
+- Released in v0.24.0 (2026-12-14).
 - Symptom (same game as the score-bug switch below, later on): pick 1, a preferred
   network's channel feed, carried the game for 40 min, froze, and on a manual switch back
   was showing another sport again. The next backup froze and the recording sat on a 360p
@@ -108,6 +109,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
     source (same picture = same game), which needs no team names and no OCR tuning.
 
 ## Score-bug switch, hockey (2026-12-14)
+- Released in v0.24.0 (2026-12-14).
 - Symptom: the first ~30 min of a hockey recording were another sport. Pick 1 relayed a
   channel airing other programming before the game (the same feed carried the game later);
   the score-bug check warned at 20 min but only warns. Pick 1 then froze, pick 2 ran 7 min
