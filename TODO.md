@@ -107,6 +107,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   - [PENDING] Streams with no id still rely on the score bug. Next idea if that is not
     enough: compare a frame of an unproven source with one from a proven or confirmed
     source (same picture = same game), which needs no team names and no OCR tuning.
+  - [PENDING] Switch-back cooldown: a frozen id-carrying stream was switched back to 11 s after the failover (2026-12-16, recovered). A feed that keeps freezing could bounce back and forth, losing seconds each time; consider a short cooldown before returning to a stream that just froze.
 
 ## Score-bug switch, hockey (2026-12-14)
 - Released in v0.24.1 (2026-12-14; the v0.24.0 tag built no image, a test failed on the UTC runner).
