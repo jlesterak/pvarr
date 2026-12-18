@@ -263,6 +263,29 @@ class TestResolver(unittest.TestCase):
         self.assertNotIn("Chrome/120.", out["user_agent"])
 
 
+    def test_recovers_after_playwright_driver_dies(self):
+        # 2026-12-18: a page crashed Playwright's Node driver ("Frame has been
+        # detached") and every later resolve failed until a manual restart.
+        import signal
+        r = resolver_mod.Resolver()
+        try:
+            self.assertTrue(self.loop.run_until_complete(r.resolve(self.base + "/xhr.html", 20))["ok"])
+            me = str(os.getpid())
+            for pid in (p for p in os.listdir("/proc") if p.isdigit()):
+                try:
+                    stat = Path(f"/proc/{pid}/stat").read_text().split()
+                    cmd = Path(f"/proc/{pid}/cmdline").read_bytes()
+                except OSError:
+                    continue
+                if stat[3] == me and b"node" in cmd:
+                    os.kill(int(pid), signal.SIGKILL)
+            time.sleep(1)
+            out = self.loop.run_until_complete(r.resolve(self.base + "/xhr.html", 20))
+            self.assertTrue(out["ok"], out)
+        finally:
+            self.loop.run_until_complete(r.close())
+
+
 class TestApi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

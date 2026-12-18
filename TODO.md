@@ -26,6 +26,13 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   if this is ever exposed — note that adding Basic auth would break the Plex and
   Emby tuner fetches unless `/live/*` is exempted or given a token parameter.
 
+## Browser sidecar driver crash (2026-12-18, unreleased)
+- [COMPLETED] Symptom: a page crashed Playwright's Node driver ("Frame has been detached"). The sidecar stayed
+  healthy but every resolve after it failed with "browser unavailable" until the container was restarted by hand; a
+  scheduled game found no stream for the rest of its window. The resolver could relaunch Chromium but not the driver.
+  Fix: when a launch fails, stop the dead driver, start a new one and launch once more. Proven by a new test that
+  SIGKILLs the driver mid-session: it fails without the fix and passes with it.
+
 ## CI runners (2026-11-04)
 - [COMPLETED] CI stays on `ubuntu-latest` (sponsor, 2026-11-07): pinning means a bump every runner generation; the jobs only need Python and Docker, so a new Ubuntu is low risk and a failure shows on the next push. Moved `actions/checkout` to v5 and `actions/setup-python` to v6 (Node 24), which clears the Node 20 deprecation warning.
 

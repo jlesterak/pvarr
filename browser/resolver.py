@@ -26,7 +26,7 @@ Every browser call has its own short limit, because a page can freeze its own
 main thread and every call into it would wait forever; the caller adds an
 overall limit on top. One Chromium process is shared by all requests ("new
 headless" mode, which resolved far more pages than the old headless shell
-in testing) and relaunched if it dies. Chromium runs without its own sandbox, as
+in testing) and relaunched if it dies, along with Playwright's driver if that died. Chromium runs without its own sandbox, as
 Playwright does by default: the container and its network isolation are the
 boundary (see docs/browser-sidecar.md).
 """
@@ -117,11 +117,23 @@ class Resolver:
                 asyncio.ensure_future(_limited(old.close()))
             if self._browser is None or not self._browser.is_connected():
                 from playwright.async_api import async_playwright
-                if self._pw is None:
-                    self._pw = await async_playwright().start()
-                self._browser = await self._pw.chromium.launch(
-                    headless=True, channel="chromium",
-                    args=["--autoplay-policy=no-user-gesture-required", "--mute-audio"])
+                for attempt in (0, 1):
+                    try:
+                        if self._pw is None:
+                            self._pw = await async_playwright().start()
+                        self._browser = await self._pw.chromium.launch(
+                            headless=True, channel="chromium",
+                            args=["--autoplay-policy=no-user-gesture-required", "--mute-audio"])
+                        break
+                    except Exception:
+                        if attempt:
+                            raise
+                        # Playwright's own driver process can die too (a page
+                        # crashed it with "Frame has been detached"); then no
+                        # launch can work until a new driver is started.
+                        old_pw, self._pw = self._pw, None
+                        if old_pw is not None:
+                            await _limited(old_pw.stop(), 5)
             return self._browser
 
     async def close(self) -> None:
