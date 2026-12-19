@@ -26,7 +26,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   if this is ever exposed — note that adding Basic auth would break the Plex and
   Emby tuner fetches unless `/live/*` is exempted or given a token parameter.
 
-## Game id is a hint, not proof (2026-12-18, unreleased)
+## Game id is a hint, not proof (2026-12-18, released in v0.24.2)
 - [COMPLETED] Symptom: a scheduled game recorded ~75 min of a regional channel relay airing studio shows,
   with healthy stream numbers and no alert. The relay's playlist path carried the game's id, which v0.24.0
   treated as proof: it switched the score-bug check off and pulled the recording back after a freeze.
@@ -43,7 +43,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   working link of an event is one relay airing other programmes, PVArr can only warn. Consider whether the
   "not on screen" alert should also trigger an event-page re-check.
 
-## Browser sidecar driver crash (2026-12-18, unreleased)
+## Browser sidecar driver crash (2026-12-18, released in v0.24.2)
 - [COMPLETED] Symptom: a page crashed Playwright's Node driver ("Frame has been detached"). The sidecar stayed
   healthy but every resolve after it failed with "browser unavailable" until the container was restarted by hand; a
   scheduled game found no stream for the rest of its window. The resolver could relaunch Chromium but not the driver.

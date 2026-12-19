@@ -4,6 +4,16 @@ All notable changes to PVArr are listed here, in [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.24.2] - 2026-12-18
+
+### Fixed
+- A playlist path carrying the scheduled game's id no longer turns the score-bug check off; a source that goes 20 min without showing the teams loses the id's preference until they appear.
+- No switch back to an id-carrying backup within 10 min of its freeze.
+- Browser sidecar: a dead Playwright driver is restarted on the next request instead of failing every resolve until a manual restart.
+
+### Changed
+- Browser sidecar drops page console output before it reaches the driver, and reports when a page sends the browser to its home page.
+
 ## [0.24.1] - 2026-12-14
 
 ### Fixed
