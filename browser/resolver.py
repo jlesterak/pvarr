@@ -8,7 +8,8 @@ no site.
 
 Per request:
   1. A fresh browser context (no shared cookies or storage), audio muted,
-     1280x720, service workers blocked, images/fonts/media blocked (a playlist
+     1280x720, page console output dropped, service workers blocked,
+     images/fonts/media blocked (a playlist
      request never is), requests and WebSockets to private addresses refused
      (a host the DNS server answers 0.0.0.0 for is counted apart, so a miss
      caused by a DNS blocklist says so).
@@ -45,6 +46,20 @@ WAIT_FIRST = 8.0
 NUDGES = 3
 CALL_LIMIT = 5.0               # any single call into the page
 MAX_BODY = 2 * 1024 * 1024     # a playlist is a few KB; never buffer a segment
+
+# Page console output is dropped before it reaches the driver: nothing here
+# reads it, and every call would otherwise be serialized over the debugging
+# connection (a page logging large tables in a loop costs real CPU and runs
+# slower than it would in a desktop browser). Runs before any page script, in
+# every frame.
+_QUIET_CONSOLE = """(() => { const c = window.console; if (!c) return;
+  const quiet = function () {};
+  for (const k of ["log", "info", "warn", "error", "debug", "table", "dir", "dirxml", "trace",
+                   "group", "groupCollapsed", "groupEnd", "clear", "count", "countReset",
+                   "assert", "time", "timeEnd", "timeLog", "profile", "profileEnd"]) {
+    try { c[k] = quiet; } catch (e) {}
+  }
+})();"""
 
 _PLAY_SCRIPT = """() => { let n = 0;
   for (const v of document.querySelectorAll('video')) { v.muted = true; try { v.play(); } catch (e) {} }
@@ -89,6 +104,17 @@ def playlist_kind(body: bytes) -> str:
                 and isinstance(s.get("duration"), (int, float)) for s in segs[:5]):
             return "json_list"
     return ""
+
+
+def _sent_home(asked: str, now: str) -> bool:
+    """The page moved itself from a deeper path to the root of its own site."""
+    from urllib.parse import urlsplit
+    try:
+        a, b = urlsplit(asked), urlsplit(now)
+    except ValueError:
+        return False
+    return (b.path in ("", "/") and a.path not in ("", "/")
+            and (a.hostname or "").lower() == (b.hostname or "").lower())
 
 
 def _browser_gone(exc: BaseException) -> bool:
@@ -240,6 +266,7 @@ class Resolver:
                 pass
 
         try:
+            await ctx.add_init_script(_QUIET_CONSOLE)
             await ctx.route("**/*", route)
             await ctx.route_web_socket(re.compile(".*"), web_socket)
             ctx.on("response", lambda resp: spawn(on_response(resp)))
@@ -265,6 +292,9 @@ class Resolver:
                     await _limited(page.mouse.click(box["x"], box["y"]), min(CALL_LIMIT, left()))
                 await self._wait(found, min(5.0, left()))
             out["page_title"] = ((await _limited(page.title(), 2.0)) or "")[:120]
+            if not found.is_set() and _sent_home(url, page.url):
+                out["note"] = out["note"] or ("the page sent the browser to its home page "
+                                              "(it may turn automated browsers away)")
         except Exception as exc:
             if not out["note"]:
                 out["note"] = f"browser error: {type(exc).__name__}"

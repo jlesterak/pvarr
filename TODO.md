@@ -26,6 +26,23 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   if this is ever exposed — note that adding Basic auth would break the Plex and
   Emby tuner fetches unless `/live/*` is exempted or given a token parameter.
 
+## Game id is a hint, not proof (2026-12-18, unreleased)
+- [COMPLETED] Symptom: a scheduled game recorded ~75 min of a regional channel relay airing studio shows,
+  with healthy stream numbers and no alert. The relay's playlist path carried the game's id, which v0.24.0
+  treated as proof: it switched the score-bug check off and pulled the recording back after a freeze.
+  Fix: the score bug is read on id-carrying sources too; a source that goes `SCOREBUG_WINDOW_SEC` without the
+  teams (the "not on screen" alert) loses the id's preference until they appear. Proven by
+  `test_an_id_named_relay_airing_other_programmes_loses_its_proof` and
+  `test_a_proven_source_is_left_alone_but_still_read`, which fail on the old code. RCA:
+  `docs/incidents/2026-12-18-id-named-relay.md`.
+- [COMPLETED] Browser sidecar: page console output is dropped before it reaches the driver (it was relayed
+  over the debugging connection; a page timing large console tables read that as a reason to leave for its
+  home page). A page that sends the browser to its home page now says so in the result. Fixtures
+  `/slowlog.html` and `/away.html`; both tests fail on the old resolver.
+- [PENDING] A player that decrypts its playlist in the page is out of scope (README Scope); when every
+  working link of an event is one relay airing other programmes, PVArr can only warn. Consider whether the
+  "not on screen" alert should also trigger an event-page re-check.
+
 ## Browser sidecar driver crash (2026-12-18, unreleased)
 - [COMPLETED] Symptom: a page crashed Playwright's Node driver ("Frame has been detached"). The sidecar stayed
   healthy but every resolve after it failed with "browser unavailable" until the container was restarted by hand; a
@@ -114,7 +131,7 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   - [PENDING] Streams with no id still rely on the score bug. Next idea if that is not
     enough: compare a frame of an unproven source with one from a proven or confirmed
     source (same picture = same game), which needs no team names and no OCR tuning.
-  - [PENDING] Switch-back cooldown: a frozen id-carrying stream was switched back to 11 s after the failover (2026-12-16, recovered). A feed that keeps freezing could bounce back and forth, losing seconds each time; consider a short cooldown before returning to a stream that just froze.
+  - [COMPLETED] Switch-back cooldown (2026-12-18): a proven backup that froze in the last 10 min (`GAME_SWITCH_COOLDOWN_SEC`) is no switch target. Seen twice: switched back 11 s (2026-12-16) and 2.5 min (2026-12-18) after a freeze. Test: `test_no_switch_back_to_a_proven_backup_that_just_froze`.
 
 ## Score-bug switch, hockey (2026-12-14)
 - Released in v0.24.1 (2026-12-14; the v0.24.0 tag built no image, a test failed on the UTC runner).

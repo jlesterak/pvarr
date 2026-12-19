@@ -47,6 +47,15 @@ def pages(other: str) -> dict:
         "/lan.html": "<html><body>" + fetch("http://10.255.255.1/live/x.m3u8") + "</body></html>",
         "/dnsblocked.html": "<html><body>" + fetch("http://blocked.example/live/x.m3u8") + "</body></html>",
         "/ws.html": "<html><body><script>new WebSocket('ws://10.255.255.1:9/live');</script></body></html>",
+        # Times a large console.table and leaves for the home page when it is
+        # slow, as it is while console output is relayed to a driver.
+        "/slowlog.html": ("<html><body><script>const row = {}; for (let i = 0; i < 500; i++) row['k' + i] = i;"
+                          " const big = Array(50).fill(row); let slow = 0;"
+                          " for (let n = 0; n < 3; n++) { const t = performance.now(); console.table(big);"
+                          " if (performance.now() - t > 5) slow++; }"
+                          " if (slow) location.replace('/'); else fetch('/live/slowlog.m3u8');"
+                          "</script></body></html>"),
+        "/away.html": "<html><body><script>setTimeout(() => location.replace('/'), 100);</script></body></html>",
         # Freezes its own main thread: every call into the page would wait forever.
         "/hang.html": "<html><body><script>setTimeout(() => { for (;;) {} }, 50);</script></body></html>",
     }
@@ -262,6 +271,16 @@ class TestResolver(unittest.TestCase):
         self.assertNotIn("Headless", out["user_agent"])
         self.assertNotIn("Chrome/120.", out["user_agent"])
 
+
+    def test_page_console_output_does_not_slow_the_page(self):
+        out = self.run_page("/slowlog.html")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["m3u8_url"].endswith("/live/slowlog.m3u8"))
+
+    def test_a_page_that_sends_the_browser_home_says_so(self):
+        out = self.run_page("/away.html", timeout=12.0)
+        self.assertFalse(out["ok"])
+        self.assertIn("home page", out["note"])
 
     def test_recovers_after_playwright_driver_dies(self):
         # 2026-12-18: a page crashed Playwright's Node driver ("Frame has been

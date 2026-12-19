@@ -80,7 +80,14 @@ fonts and media blocked (a playlist request never is). It waits up to 8 s for
 a playlist, then up to three times: plays every `<video>` muted, clicks play
 controls with a scripted click (popup ads ignore those), and clicks the
 biggest player once. Tabs and popups that open are closed. The user agent
-names the Chromium version actually running. No site-specific code.
+names the Chromium version actually running. Page console output is dropped
+before it reaches the driver: nothing reads it, and relaying it costs CPU and
+slows pages that log heavily. If Playwright's own driver process dies, the
+next request starts a new one. When a page moves itself from the link to its
+site's home page, the result says so ("the page sent the browser to its home
+page") rather than only "no playlist request seen". A player that decrypts
+its playlist inside the page is out of scope (see README, Scope). No
+site-specific code.
 
 ## Cost
 

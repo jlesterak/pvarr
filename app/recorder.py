@@ -605,6 +605,9 @@ class CandidateStream:
         # serves it as m3u8. Set by the probe on every connect.
         self.json_playlist: bool = False
         self.fail_count: int = 0
+        # When this stream last froze mid-recording (0: never); a switch back
+        # to it waits GAME_SWITCH_COOLDOWN_SEC.
+        self.froze_at: float = 0.0
         self.last_error: str = ""
         # DNS on this network refuses to name the stream's host (0.0.0.0).
         # Set by the probe on every connect; such a source is dead from here.
@@ -1662,6 +1665,10 @@ class StreamFailoverRecorder:
     # moment), at most GAME_MAX_SWITCHES times per recording.
     GAME_SWITCH_AFTER_SEC = 120.0
     GAME_MAX_SWITCHES = 4
+    # A proven backup that froze this recently is no switch target: a feed that
+    # keeps freezing would otherwise be switched back to within seconds, again
+    # and again (2026-12-16, 2026-12-18).
+    GAME_SWITCH_COOLDOWN_SEC = 600.0
     LOSS_BURST_COUNT = 3
     LOSS_BURST_WINDOW_SEC = 300.0
     ALERT_INTERVAL_SEC = 900.0
@@ -1698,7 +1705,25 @@ class StreamFailoverRecorder:
         return (here + 1) % n
 
     def _proves_game(self, m3u8_url: str) -> bool:
-        return bool(self.game_id) and quality.carries_id(m3u8_url, self.game_id)
+        """The playlist carries the game id and the screen has not said
+        otherwise. The id is a strong hint, not proof: a channel relay can name
+        its playlist after the game and air other programmes (2026-12-18), so a
+        source that went SCOREBUG_WINDOW_SEC without showing the teams, and has
+        not shown them freshly since, is proven by nothing."""
+        return (bool(self.game_id) and quality.carries_id(m3u8_url, self.game_id)
+                and not self._screen_denies(quality.source_key(m3u8_url)))
+
+    def _screen_denies(self, key: str, now: Optional[float] = None) -> bool:
+        """The score-bug check warned that this source never showed the teams,
+        and it has not shown them in the last BUG_FRESH_SEC."""
+        if not key:
+            return False
+        now = time.time() if now is None else now
+        with self._bug_lock:
+            if key not in self._bug_alerted:
+                return False
+            seen = self._bug_seen_at.get(key)
+        return seen is None or now - seen >= self.BUG_FRESH_SEC
 
     def _current_proven(self) -> bool:
         here = self.current_candidate_index
@@ -1712,10 +1737,12 @@ class StreamFailoverRecorder:
             return None
         n = len(self.candidates)
         here = self.current_candidate_index
+        now = time.time()
         for step in range(1, n):
             i = (here + step) % n
             c = self.candidates[i]
             if (self.standby_state(c) == "alive" and self._proves_game(c.standby_m3u8)
+                    and now - c.froze_at >= self.GAME_SWITCH_COOLDOWN_SEC
                     and quality.source_key(c.standby_m3u8) not in self.wrong_sources):
                 return i
         return None
@@ -2045,8 +2072,8 @@ class StreamFailoverRecorder:
         if (self._bug_off or self.status != "recording" or self.is_rebroadcast
                 or not self.expected_teams or self._stop_event.is_set()):
             return
-        if self._current_proven():
-            return      # the game id already proves this source
+        # Read even a source the game id names: only the screen can show that
+        # an id-named relay is airing something else (2026-12-18).
         with self._bug_lock:
             key, gen, since, floor = self._bug_key, self._bug_gen, self._bug_since, self._bug_floor
             # A source seen once is read again only where a switch can use it
@@ -2757,6 +2784,7 @@ class StreamFailoverRecorder:
                             f"{idle_budget}s; giving up on this attempt", "ERROR")
                         return finish(StreamOutcome.FAILED)
                     self._attempt_stalls.append((float(idle_budget), True))
+                    candidate.froze_at = time.time()
                     self._log(f"Stream freeze detected! No data received for {idle_budget}s", "ERROR")
                     return finish(StreamOutcome.INTERRUPTED)
 

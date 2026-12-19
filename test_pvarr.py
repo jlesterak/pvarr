@@ -13632,15 +13632,42 @@ class TestGameId(unittest.TestCase):
         rec._check_game_switch(t0 + 30 + rec.BUG_FRESH_SEC + 130)
         self.assertEqual(rec._manual_target_index, 2)
 
-    def test_a_proven_source_is_left_alone_and_not_read(self):
+    def test_a_proven_source_is_left_alone_but_still_read(self):
         rec = self.make()
         rec.candidates[0].m3u8_url = f"http://a.example/live/event-{self.GID}/x.m3u8"
         rec._check_game_switch(rec._bug_since + 3600)
         self.assertIsNone(rec._manual_target_index)
         from app import scorebug
-        with patch.object(scorebug, "read_letters") as read:
+        with patch.object(scorebug, "available", return_value=True), \
+                patch.object(scorebug, "read_letters", return_value="") as read:
             rec._check_score_bug(rec._bug_since + 3600)
-        read.assert_not_called()
+        read.assert_called_once()
+
+    def test_an_id_named_relay_airing_other_programmes_loses_its_proof(self):
+        # Field case 2026-12-18: every working link was one regional channel's
+        # relay, its playlist named after the game, airing studio shows. The id
+        # turned the screen check off and pulled the recording back to it.
+        rec = self.make()
+        relay = f"http://c.example/live/event-{self.GID}/index.m3u8"
+        self.assertTrue(rec._proves_game(relay))
+        key = quality.source_key(relay)
+        rec._bug_alerted.add(key)                  # 20 min on screen, no teams
+        self.assertFalse(rec._proves_game(relay))
+        self.assertIsNone(rec._proven_backup())
+        rec._check_game_switch(rec._bug_since + 600)
+        self.assertIsNone(rec._manual_target_index)
+        self.assertEqual(rec._next_candidate_index(), 1)   # plain cycle order
+        rec._bug_seen_at[key] = time.time()        # the teams appear after all
+        self.assertTrue(rec._proves_game(relay))
+
+    def test_no_switch_back_to_a_proven_backup_that_just_froze(self):
+        rec = self.make()
+        rec.candidates[2].froze_at = time.time() - 60
+        rec._check_game_switch(rec._bug_since + 600)
+        self.assertIsNone(rec._manual_target_index)
+        rec.candidates[2].froze_at = time.time() - rec.GAME_SWITCH_COOLDOWN_SEC - 1
+        rec._check_game_switch(rec._bug_since + 600)
+        self.assertEqual(rec._manual_target_index, 2)
 
     def test_failover_goes_to_the_proven_backup_first(self):
         rec = self.make()
