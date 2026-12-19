@@ -13,7 +13,9 @@ FFmpeg PVArr already ships (about 0.1 s per ~2.5 MB segment, outside Python's
 GIL); a pure-Python decode cost 0.4-1.8 s depending on the encoder's filters.
 
 Others serve a WebP file that is only a short header followed by plain
-MPEG-TS; that one is unwrapped by cutting the header off (`webp_ts`).
+MPEG-TS; that one is unwrapped by cutting the header off (`webp_ts`). A third
+kind is a minimal PNG (a tiny image's chunks) followed directly by plain
+MPEG-TS with no further chunk structure (`png_tail_ts`, no decode needed).
 """
 
 import struct
@@ -126,10 +128,42 @@ def png_pixels(data: bytes) -> Optional[bytes]:
     return res.stdout
 
 
+def png_tail_ts(data: bytes) -> Optional[bytes]:
+    """Plain MPEG-TS right after a PNG's last well-formed chunk, or None.
+
+    Walks the chunks from the signature; the first spot that is not a chunk
+    (a length past the end of the file, or a type that is not four letters)
+    must be a TS sync byte repeated every 188 bytes. Trailing bytes short of
+    a whole packet are dropped.
+    """
+    if not is_png(data) or len(data) > MAX_WRAPPED_BYTES:
+        return None
+    pos, chunks = 8, 0
+    while pos + 8 <= len(data):
+        length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        if not kind.isalpha() or pos + 12 + length > len(data):
+            break
+        if kind == b"IEND":
+            return None         # a complete image: the payload, if any, is in its pixels
+        pos += 12 + length
+        chunks += 1
+        if chunks > MAX_IDAT_CHUNKS:
+            return None
+    if not chunks:
+        return None
+    tail = data[pos:]
+    if len(tail) < 377 or not tail[0] == tail[188] == tail[376] == 0x47:
+        return None
+    return tail[:len(tail) - len(tail) % 188]
+
+
 def unwrap(data: bytes) -> Optional[bytes]:
     """The MPEG-TS carried in a PNG- or WebP-wrapped segment, or None if it is not one."""
     if is_webp(data):
         return webp_ts(data)
+    tail = png_tail_ts(data)
+    if tail is not None:
+        return tail
     pixels = png_pixels(data)
     if pixels is None:
         return None

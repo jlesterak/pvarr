@@ -26,6 +26,20 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   if this is ever exposed — note that adding Basic auth would break the Plex and
   Emby tuner fetches unless `/live/*` is exempted or given a token parameter.
 
+## Held browser session for in-page decrypted playlists (2026-12-18, in design)
+- [COMPLETED] `pngwrap`: a third segment packing, a minimal PNG (a tiny image's chunks, no IEND) followed by plain
+  MPEG-TS, is unwrapped by slicing, with no image decode. Test `test_plain_ts_after_a_minimal_png_is_unwrapped_without_a_decode`;
+  a real segment of this kind unwrapped to 1080p60 H.264 + AAC.
+- [PENDING] Held session (sponsor chose it, 2026-12-18): the sidecar keeps a page open for the recording, keeps the
+  playlist the page itself decrypts, and PVArr's relay fetches the listed segments directly. Design review done
+  (Architect, Security, DevOps); must-fixes before building: the relay allows a private address only for the exact
+  sidecar session URL at index 0 (segments stay public-only); sessions keyed by recording so resume/failover replace
+  rather than leak; held pages in their own Chromium and counted against `PVARR_BROWSER_MAX_PAGES`; start one only
+  when the in-page decrypt was seen, and only from a recording's connect path; Host-header check on the sidecar API;
+  playlist caps (1 MB, 20k lines, few hosts); reaper ~25 s, crash ends the session at once.
+  Gate first: prove the page keeps refreshing its playlist for 30+ min with segment downloads blocked or stubbed,
+  on a moving feed (a 2026-12-18 test feed was frozen at the source, so that run proved nothing).
+
 ## Game id is a hint, not proof (2026-12-18, released in v0.24.2)
 - [COMPLETED] Symptom: a scheduled game recorded ~75 min of a regional channel relay airing studio shows,
   with healthy stream numbers and no alert. The relay's playlist path carried the game's id, which v0.24.0

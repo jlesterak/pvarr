@@ -11927,6 +11927,32 @@ class TestPngWrappedSegments(unittest.TestCase):
         # after the last packet. Trimmed, not refused as "not video".
         self.assertEqual(pngwrap.unwrap(self._webp_wrap(self.TS + b"\x00")), self.TS)
 
+    @staticmethod
+    def _png_head() -> bytes:
+        # A 1x1 RGBA image's IHDR and one tiny IDAT, no IEND: the shape seen
+        # on 2026-12-18, with plain MPEG-TS straight after it.
+        import zlib
+
+        def chunk(kind: bytes, body: bytes) -> bytes:
+            return (struct.pack(">I", len(body)) + kind + body
+                    + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00\x00")))
+
+    def test_plain_ts_after_a_minimal_png_is_unwrapped_without_a_decode(self):
+        from app import pngwrap
+        head = self._png_head()
+        self.assertTrue(pngwrap.is_wrapped(head + self.TS))
+        with patch.object(pngwrap.subprocess, "run") as run:
+            self.assertEqual(pngwrap.unwrap(head + self.TS), self.TS)
+            self.assertEqual(pngwrap.unwrap(head + self.TS + b"\x00" * 12), self.TS)  # trailer trimmed
+        run.assert_not_called()
+        # Not TS after the chunks, or a whole image with IEND: not this kind.
+        self.assertIsNone(pngwrap.png_tail_ts(head + b"\x01" * 5000))
+        self.assertIsNone(pngwrap.png_tail_ts(head + self.TS[:300]))
+        self.assertIsNone(pngwrap.png_tail_ts(_png_wrap(self.TS)))
+        self.assertEqual(pngwrap.unwrap(_png_wrap(self.TS)), self.TS)   # the pixel kind still works
+
     def test_measure_counts_wrapped_segments_as_video(self):
         from unittest.mock import MagicMock, patch
         wrapped = _png_wrap(self.TS)
