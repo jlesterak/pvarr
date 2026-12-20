@@ -55,6 +55,16 @@ def pages(other: str) -> dict:
                           " if (performance.now() - t > 5) slow++; }"
                           " if (slow) location.replace('/'); else fetch('/live/slowlog.m3u8');"
                           "</script></body></html>"),
+        # An idle JW Player-style embed: the stream starts only through the
+        # player's own play(); its big play button carries a "display" class and
+        # an invisible overlay on top swallows real clicks (an ad layer).
+        "/jw.html": ("<html><body><div id='p' style='position:relative;width:640px;height:360px;background:#000'>"
+                     "<div class='jw-display-icon-container jw-icon-display' aria-label='Play'"
+                     " style='width:80px;height:80px'></div>"
+                     "<div style='position:absolute;inset:0;z-index:9'></div></div><script>"
+                     "let state = 'idle'; window.jwplayer = () => ({getState: () => state, setMute() {},"
+                     " play() { state = 'buffering'; fetch('/live/jw.m3u8'); }});"
+                     "</script></body></html>"),
         "/away.html": "<html><body><script>setTimeout(() => location.replace('/'), 100);</script></body></html>",
         # Freezes its own main thread: every call into the page would wait forever.
         "/hang.html": "<html><body><script>setTimeout(() => { for (;;) {} }, 50);</script></body></html>",
@@ -213,6 +223,11 @@ class TestResolver(unittest.TestCase):
         out = self.run_page("/click.html")
         self.assertTrue(out["ok"], out)
         self.assertGreaterEqual(out["nudges"], 1)
+
+    def test_an_idle_jw_player_is_started(self):
+        out = self.run_page("/jw.html")
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["m3u8_url"].endswith("/live/jw.m3u8"))
 
     def test_popup_on_click_is_closed_and_stream_found(self):
         out = self.run_page("/popup.html")

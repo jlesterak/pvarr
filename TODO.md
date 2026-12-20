@@ -463,6 +463,10 @@ Scorebug OCR was on this list (2026-11-05, in favour of the page-title check); r
 - [COMPLETED] Browser sidecar (`browser/`, image `ghcr.io/jlesterak/pvarr-browser`, released in v0.18.0 on 2026-11-08) and its PVArr integration (`app/browser.py`: only links the probe marks `devtools_m3u8`, bounded per link and in all, every returned playlist re-probed, private playlists refused, only the URL sent). Design reviews folded in, including resolving host names so a page cannot reach PVArr's API by its Docker name. `docs/browser-sidecar.md`. Open: an arm64 sidecar image (needs a native arm64 runner).
 - [COMPLETED] Standby checks no longer call browser-only backups dead: with a sidecar configured, a `devtools_m3u8` page reads "unknown" (2026-11-19, released in v0.20.2).
 - [COMPLETED] The event-page re-check counts links playing a wrong-game-marked feed as not working, so the browser look runs (2026-11-19, released in v0.20.2).
+- [COMPLETED] (2026-12-20) One cause of the item below: an idle JW Player-based embed whose play button sits under
+  an ad layer waited for a press that never came (the sidecar's scripted clicks skip classes containing "display",
+  which JW's play button has). The nudge now starts an idle JW Player through its own API. Test
+  `test_an_idle_jw_player_is_started` fails on the old resolver; a live college-game link resolved in the sidecar.
 - [PENDING] The browser sidecar saw no playlist on some event-page links that play in a normal browser (2026-11-19: 3 of 10 pages after 30 s each, one confirmed playing the right game in the sponsor's browser). Find out what the player waits for (a click, a nested frame, a consent overlay) and whether the resolver can do it.
 - [COMPLETED] WebP-wrapped segments with up to 16 trailing pad bytes are unwrapped instead of refused as "not video" (2026-11-19, released in v0.20.2).
 - [COMPLETED] The dashboard shows post-processing (`post_processing` in `/api/status`, amber header, list on Live Recorders) instead of "System Idle" (2026-11-22, released in v0.20.3). `test_status_reports_post_processing_until_it_ends`.

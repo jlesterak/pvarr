@@ -19,7 +19,8 @@ Per request:
   3. Load the page and wait up to WAIT_FIRST seconds.
   4. Nothing yet: nudge the player up to NUDGES times -- muted `video.play()`
      and a scripted `.click()` on play controls in every frame (popup ads
-     ignore untrusted clicks), then one real click on the biggest player.
+     ignore untrusted clicks), an idle JW Player started through its own
+     API, then one real click on the biggest player.
      New tabs and popups are closed as they open.
   5. Return the winner, or ok=False with a note. The context is always closed.
 
@@ -63,6 +64,12 @@ _QUIET_CONSOLE = """(() => { const c = window.console; if (!c) return;
 
 _PLAY_SCRIPT = """() => { let n = 0;
   for (const v of document.querySelectorAll('video')) { v.muted = true; try { v.play(); } catch (e) {} }
+  // A JW Player left idle waits for its own play button, which an ad layer
+  // often covers; its API starts it the way the button would.
+  if (typeof window.jwplayer === 'function') {
+    try { const j = window.jwplayer();
+      if (j && j.getState && j.getState() === 'idle') { if (j.setMute) j.setMute(true); j.play(); n++; }
+    } catch (e) {} }
   for (const b of document.querySelectorAll('[aria-label*=play i], [class*=play i], [id*=play i], [title*=play i]')) {
     const r = b.getBoundingClientRect();
     if (r.width > 8 && r.height > 8 && !(String(b.className)).match(/playlist|display|played/i)) {
