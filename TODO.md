@@ -39,6 +39,10 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   playlist caps (1 MB, 20k lines, few hosts); reaper ~25 s, crash ends the session at once.
   Gate first: prove the page keeps refreshing its playlist for 30+ min with segment downloads blocked or stubbed,
   on a moving feed (a 2026-12-18 test feed was frozen at the source, so that run proved nothing).
+  2026-12-20 gate run: the provider that prompted this design no longer serves a playlist at all; its player now
+  receives video over a WebSocket into the page's media buffer, so there is nothing for a held session to read.
+  Parked until a player that builds its playlist in the page is seen again; recording WebSocket delivery would
+  be a different, heavier design (capturing what the page feeds its media buffer).
 
 ## Game id is a hint, not proof (2026-12-18, released in v0.24.2)
 - [COMPLETED] Symptom: a scheduled game recorded ~75 min of a regional channel relay airing studio shows,
