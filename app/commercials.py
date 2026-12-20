@@ -545,15 +545,17 @@ def write_ffmeta(breaks: List[Tuple[float, float]], duration: float, path: Path)
 # One detection at a time. Two recordings finishing together used to run two
 # full-file passes side by side, each reading and rewriting several GB, on the
 # disk a third recording may still be capturing to. The second simply waits.
-_DETECTION_LOCK = threading.Lock()
+# Re-entrant: the server holds it around its shutdown check and attempt count
+# as well, so a queued detection is not counted or started late.
+DETECTION_LOCK = threading.RLock()
 
 
 def process(video_path: str) -> Dict[str, Any]:
     """Detect commercials and mark (or remove) them. Never raises.
 
-    Serialised by _DETECTION_LOCK; see _process for the work.
+    Serialised by DETECTION_LOCK; see _process for the work.
     """
-    with _DETECTION_LOCK:
+    with DETECTION_LOCK:
         return _process(video_path)
 
 

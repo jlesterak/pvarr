@@ -485,6 +485,17 @@ Open, in order (each version still needs the sponsor's approval to ship):
     (`TestCommercialDetectionIsGentle`). Each test fails on the old code. Dropped:
     putting remux/comskip children in the process registry (with an init and the
     container stop they die with it; only a non-container install could leave one).
+    Design review (Architect, DevOps) the same day: an operator stop overtaken by a
+    container stop was re-read as a shutdown, which would bring a stopped channel back
+    at every boot (stop reason is now sticky,
+    `test_an_operator_stop_is_not_downgraded_by_a_later_shutdown`); a detection queued
+    behind another was counted as an attempt and could start after a shutdown began (the
+    lock now covers the check and the count,
+    `test_a_queued_detection_is_not_counted_or_started_after_a_shutdown`); the idle disk
+    class only works under the BFQ scheduler, so the README says so.
+  - [PENDING] A `.part` left by a killed remux is cleared only when the next remux
+    targets the same name; if the resolution retag picks another name it stays on disk.
+    A boot sweep would close it.
   - Still open: remove `detect-headers` (kept while installs without the sidecar
     still use it); prove that a restart mid-recording resolves its links again
     through the sidecar; freeze and document the names; README "How it differs";

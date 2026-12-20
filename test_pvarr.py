@@ -1757,6 +1757,14 @@ class TestStopReason(unittest.TestCase):
         rec.stop_proxy = lambda: None
         return rec
 
+    def test_an_operator_stop_is_not_downgraded_by_a_later_shutdown(self):
+        # Stop pressed, then the container stopped before the completion ran:
+        # read as "shutdown", a stopped channel came back at every boot.
+        rec = self.make()
+        rec.stop(reason="operator")
+        rec.stop(reason="shutdown")
+        self.assertEqual(rec.stop_reason, "operator")
+
     def test_operator_stop_completes(self):
         rec = self.make()
         rec.stop()
@@ -6750,6 +6758,33 @@ class TestCommercialDetectionIsGentle(unittest.TestCase):
                     self.assertIn("nice", Path(cmd[0]).name)
                 if check_deps.find_executable("ionice"):
                     self.assertIn("-c3", cmd)
+
+    def test_a_queued_detection_is_not_counted_or_started_after_a_shutdown(self):
+        # Waiting behind another detection is not an interrupted attempt, and
+        # a shutdown that begins meanwhile must not start a full pass.
+        import threading
+        from unittest.mock import patch, MagicMock
+        from app import server, cleanup
+        store = MagicMock()
+        record = {"id": "q1", "output_filepath": "/r/q.mp4"}
+        started = []
+        with patch.object(server, "session_store", store), \
+             patch.object(server.commercials, "process", side_effect=lambda p: started.append(p) or {}):
+            commercials.DETECTION_LOCK.acquire()
+            try:
+                t = threading.Thread(target=server._mark_commercials,
+                                     args=(record, Path("/r/q.mp4"), None))
+                t.start()
+                time.sleep(0.2)
+                self.assertNotIn("commercials_attempts", record)
+                cleanup.shutting_down.set()
+            finally:
+                commercials.DETECTION_LOCK.release()
+            t.join(5)
+            cleanup.shutting_down.clear()
+        self.assertEqual(started, [])
+        self.assertNotIn("commercials_attempts", record)
+        store.remove.assert_not_called()
 
     def test_only_one_detection_runs_at_a_time(self):
         import threading

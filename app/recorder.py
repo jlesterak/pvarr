@@ -2443,6 +2443,11 @@ class StreamFailoverRecorder:
         state says there is nothing to come back to and the resume never
         happens.
         """
+        if self._stop_event.is_set() and self.stop_reason == "operator":
+            # Sticky: an operator stop that a container stop overtakes before
+            # the completion ran is still an operator stop. Downgraded to
+            # "shutdown", a stopped channel came back at every boot.
+            reason = "operator"
         self.stop_reason = reason
         self._log(f"Stopping PVArr recorder gracefully ({reason})...")
         self._stop_event.set()

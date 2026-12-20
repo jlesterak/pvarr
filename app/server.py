@@ -825,10 +825,19 @@ def _mark_commercials(record: Dict[str, Any], final: Path, recorder: Any = None)
     Each start is counted in the record first, so a recording that keeps
     being interrupted is given up on rather than retried for ever.
     """
-    recording_id = record["id"]
     if recorder is not None:
         # Nothing left that a shutdown should wait for (see stop_all).
         recorder.only_marking = True
+    # One detection at a time. Taken before the shutdown check and the attempt
+    # count, so a detection queued behind another is neither started after a
+    # shutdown began nor counted as interrupted while it only waited.
+    with commercials.DETECTION_LOCK:
+        _mark_commercials_locked(record, final)
+
+
+def _mark_commercials_locked(record: Dict[str, Any], final: Path) -> None:
+    """_mark_commercials' work, under commercials.DETECTION_LOCK."""
+    recording_id = record["id"]
     if cleanup.shutting_down.is_set():
         # The recording finished while the process was already stopping. Not
         # started and not counted: an hour of work has no chance now.
