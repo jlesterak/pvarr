@@ -74,12 +74,22 @@ def remux_recording(
     if title:
         cmd.extend(["-metadata", f"title={title}"])
 
-    cmd.append(str(dest_path))
+    # FFmpeg writes beside the finished name and the result is renamed into
+    # place: a remux killed part-way (container stop, OOM) runs no cleanup, and
+    # its half-written output under the real name looked like the recording to
+    # the library and to Plex. A leftover from such a run is cleared first.
+    part_path = dest_path.with_name(dest_path.name + ".part")
+    try:
+        part_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    cmd.extend(["-f", "mp4" if target_format == "mp4" else "matroska", str(part_path)])
 
     logger.info(f"Starting post-processing remux: {source_path.name} -> {dest_path.name}...")
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-        if res.returncode == 0 and dest_path.exists() and dest_path.stat().st_size > 0:
+        if res.returncode == 0 and part_path.exists() and part_path.stat().st_size > 0:
+            os.replace(part_path, dest_path)
             logger.info(f"Remux successful! Final size: {dest_path.stat().st_size / (1024*1024):.2f} MB")
             
             if delete_source:
@@ -97,10 +107,15 @@ def remux_recording(
             }
         else:
             logger.error(f"Remux failed: {res.stderr}")
+            part_path.unlink(missing_ok=True)
             _discard_reservation(dest_path, reserved)
             return {"status": "failed", "error": res.stderr}
     except Exception as e:
         logger.error(f"Remux error for {source_path.name}: {e}")
+        try:
+            part_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         _discard_reservation(dest_path, reserved)
         return {"status": "failed", "error": str(e)}
 

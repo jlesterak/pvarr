@@ -37,7 +37,7 @@ import subprocess
 from pathlib import Path
 from typing import List, Optional, Sequence, Tuple
 
-from app.check_deps import find_executable
+from app.check_deps import find_executable, low_priority_prefix
 
 logger = logging.getLogger("PVArrBreakCards")
 
@@ -150,9 +150,7 @@ def _input(video_path: str) -> str:
 
 def _run(cmd: List[str], what: str, name: str) -> Optional[subprocess.CompletedProcess]:
     # Niced and single-threaded: a recording running next to this matters more.
-    nice = find_executable("nice")
-    if nice:
-        cmd = [nice, "-n", "10"] + cmd
+    cmd = low_priority_prefix() + cmd
     try:
         result = subprocess.run(cmd, capture_output=True, timeout=PASS_TIMEOUT_SEC)
     except subprocess.TimeoutExpired:

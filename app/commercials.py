@@ -38,11 +38,12 @@ import time
 import shutil
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from app import breakcards
-from app.check_deps import find_executable
+from app.check_deps import find_executable, low_priority_prefix
 from app.sessions import config_dir
 
 logger = logging.getLogger("PVArrCommercials")
@@ -148,7 +149,7 @@ def detect(video_path: str, timeout: int = DEFAULT_TIMEOUT_SEC) -> Optional[Dict
     workdir = Path(tempfile.mkdtemp(prefix="pvarr-comskip-"))
     try:
         ini = _ini_path(workdir)
-        cmd = [binary, f"--ini={ini}", f"--output={workdir}", str(source)]
+        cmd = low_priority_prefix() + [binary, f"--ini={ini}", f"--output={workdir}", str(source)]
         try:
             subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -228,7 +229,7 @@ def apply_chapters(video_path: str, ffmeta_path: str) -> bool:
         return False
     ffmpeg = find_executable("ffmpeg") or "ffmpeg"
     tmp = _chapter_copy_path(source)
-    cmd = [
+    cmd = low_priority_prefix() + [
         ffmpeg, "-y",
         "-i", str(source),
         "-i", str(meta),
@@ -341,7 +342,7 @@ def cut_breaks(
         parts: List[Path] = []
         for index, (start, end) in enumerate(keeps):
             part = workdir / f"part{index:04d}{source.suffix}"
-            cmd = [ffmpeg, "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}",
+            cmd = low_priority_prefix() + [ffmpeg, "-y", "-ss", f"{start:.3f}", "-to", f"{end:.3f}",
                    "-i", str(source), "-c", "copy",
                    "-avoid_negative_ts", "make_zero", str(part)]
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
@@ -354,7 +355,7 @@ def cut_breaks(
         listing.write_text(
             "".join(f"file '{p.as_posix()}'\n" for p in parts), encoding="utf-8")
         cut = workdir / f"cut{source.suffix}"
-        concat = [ffmpeg, "-y", "-f", "concat", "-safe", "0",
+        concat = low_priority_prefix() + [ffmpeg, "-y", "-f", "concat", "-safe", "0",
                   "-i", str(listing), "-c", "copy", str(cut)]
         result = subprocess.run(concat, capture_output=True, text=True, timeout=3600)
         if result.returncode != 0 or not cut.is_file() or cut.stat().st_size == 0:
@@ -541,7 +542,22 @@ def write_ffmeta(breaks: List[Tuple[float, float]], duration: float, path: Path)
     return str(path)
 
 
+# One detection at a time. Two recordings finishing together used to run two
+# full-file passes side by side, each reading and rewriting several GB, on the
+# disk a third recording may still be capturing to. The second simply waits.
+_DETECTION_LOCK = threading.Lock()
+
+
 def process(video_path: str) -> Dict[str, Any]:
+    """Detect commercials and mark (or remove) them. Never raises.
+
+    Serialised by _DETECTION_LOCK; see _process for the work.
+    """
+    with _DETECTION_LOCK:
+        return _process(video_path)
+
+
+def _process(video_path: str) -> Dict[str, Any]:
     """Detect commercials and mark (or remove) them. Never raises.
 
     Two detectors: comskip, when installed, and the break-card pass (needs

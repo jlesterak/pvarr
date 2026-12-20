@@ -8,6 +8,9 @@ services:
     image: ghcr.io/jlesterak/pvarr:${PVARR_TAG:-latest}
     container_name: pvarr
     restart: unless-stopped
+    # A small init as PID 1 reaps FFmpeg/comskip children that exit after
+    # their parent thread gave up on them, so none linger as zombies.
+    init: true
     ports:
       - "8999:8999"
     # Docker's default is 10s, which is not enough to reap FFmpeg and let a
@@ -76,3 +79,6 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+      # Grace after a (re)start: boot resumes sessions and may finalise one
+      # before the first check counts.
+      start_period: 60s

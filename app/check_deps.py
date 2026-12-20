@@ -11,6 +11,24 @@ import sys
 from pathlib import Path
 
 
+def low_priority_prefix() -> list:
+    """argv prefix that runs a long batch job behind anything live.
+
+    `nice -n 10` for the CPU and `ionice -c3` (idle class) for the disk, each
+    only when installed. Commercial detection reads and rewrites a whole
+    recording for 20-40 minutes; at normal priority it slowed a recording that
+    was still capturing on the same disk.
+    """
+    prefix = []
+    nice = find_executable("nice")
+    if nice:
+        prefix += [nice, "-n", "10"]
+    ionice = find_executable("ionice")
+    if ionice:
+        prefix += [ionice, "-c3"]
+    return prefix
+
+
 def find_executable(name: str, alt_names: list = None) -> str:
     """Check PATH and common local workspace locations for an executable script or binary."""
     names = [name] + (alt_names or [])

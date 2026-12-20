@@ -940,6 +940,13 @@ def _launch_session(record: Dict[str, Any], port: int) -> StreamFailoverRecorder
             # Leaving it would put 75 MB of footage nobody asked for on the
             # volume, per channel, forever.
             ring.close()
+            if recorder.stop_reason == "shutdown":
+                # The record is what brings the channel back at the next boot
+                # (resume_decision always resumes a channel); only the
+                # footage goes.
+                logger.info("Rebroadcast channel %s paused by shutdown; buffer discarded.",
+                            recording_id)
+                return
             session_store.remove(recording_id)
             logger.info("Rebroadcast channel %s stopped; buffer discarded.", recording_id)
             return

@@ -475,13 +475,20 @@ Open, in order (each version still needs the sponsor's approval to ship):
     segment loss is still above about 1% of a programme after the items above. The
     other half of the old "fewer gaps" item, stepping down to a lighter level,
     shipped in v0.16.0 and still waits for its first field proof.
-- [PENDING] **v0.25: release candidate.** The review follow-ups under "DNS-blocked
-  sources" (`init: true`, healthcheck `start_period`, a rebroadcast channel that does
-  not come back after a clean restart, a partial `.mp4` after a killed remux, comskip
-  under `nice`); remove `detect-headers`, which the sidecar supersedes; prove that a
-  restart mid-recording resolves its links again through the sidecar; freeze and
-  document the names; README "How it differs"; close or archive the stale open
-  items further down.
+- [PENDING] **v0.25: release candidate.**
+  - [COMPLETED] Review follow-ups (2026-12-20): compose `init: true` and healthcheck
+    `start_period: 60s`; a rebroadcast channel stopped by a shutdown keeps its session
+    and resumes (`test_a_channel_stopped_by_a_shutdown_keeps_its_session`); the remux
+    writes `<name>.part` and renames it, so a kill leaves nothing under the final name
+    (`test_a_remux_killed_part_way_leaves_no_file_under_the_final_name`); commercial
+    detection and break cards run under `nice -n 10 ionice -c3`, one detection at a time
+    (`TestCommercialDetectionIsGentle`). Each test fails on the old code. Dropped:
+    putting remux/comskip children in the process registry (with an init and the
+    container stop they die with it; only a non-container install could leave one).
+  - Still open: remove `detect-headers` (kept while installs without the sidecar
+    still use it); prove that a restart mid-recording resolves its links again
+    through the sidecar; freeze and document the names; README "How it differs";
+    close or archive the stale open items further down.
 - [PENDING] **v1.0.0** when the four criteria hold. The ten-game count starts with
   the first followed game recorded on v0.23.
 
@@ -527,7 +534,7 @@ reported 14 of 36 links as blocked by DNS and recorded from the one that worked.
   restarts in an hour finalised a live recording instead of resuming it.
   - Fix (2026-11-04, released in v0.14.2): `resume_sessions` now resumes and discards first and returns the records to finalise; `_finalise_in_background` runs them one at a time on a daemon thread after the server is up (the same `_finalise_orphan` path: remux, organise, notify, commercial detection). Their files are marked as finishing at once, so delete and rename refuse them while they wait; the path check is repeated before each; a shutdown stops it between recordings, and an unfinished record stays on disk for the next boot. On shutdown `stop_all` first marks each still-capturing session `interrupted_by: "shutdown"` (saved before anything is killed); a resume of a marked session costs no attempt, up to 10 per recording, and the mark is cleared when it resumes. A crash or a SIGKILL before the mark still counts. Design review (Architect, Security, DevOps): go with changes; the marking-before-kill, the early file protection, the repeated path check and the cap came from it.
   - Proof: `test_boot_resumes_first_and_finalises_in_the_background`, `test_shutdown_marks_only_sessions_still_capturing`, `test_a_clean_restart_does_not_spend_a_resume_attempt`, `test_a_crash_still_counts_and_free_resumes_are_capped` (all fail on the old code).
-- [PENDING] Follow-ups from that review, not done (each is a Docker/Compose or subprocess change for the sponsor to decide): `init: true` (or tini) so PID 1 reaps children; remux and comskip children are not in the process registry, so a shutdown leaves them to die with the container (outside a container they can outlive PVArr); run comskip under `nice`/`ionice` and cap concurrent remux/comskip runs; the compose file's healthcheck sets no `start_period` (the image's is 10 s), which matters less now the server comes up before finalising. Also seen: a rebroadcast channel's session is removed before the shutdown check in `_on_complete`, so a channel does not come back after a clean restart although `resume_decision` says it should; and a remux killed part-way leaves a partial `.mp4` the next attempt may name around.
+- [COMPLETED] (2026-12-20, see v0.25 in the roadmap) Follow-ups from that review: `init: true` (or tini) so PID 1 reaps children; remux and comskip children are not in the process registry, so a shutdown leaves them to die with the container (outside a container they can outlive PVArr); run comskip under `nice`/`ionice` and cap concurrent remux/comskip runs; the compose file's healthcheck sets no `start_period` (the image's is 10 s), which matters less now the server comes up before finalising. Also seen: a rebroadcast channel's session is removed before the shutdown check in `_on_complete`, so a channel does not come back after a clean restart although `resume_decision` says it should; and a remux killed part-way leaves a partial `.mp4` the next attempt may name around.
 
 ## PNG-wrapped segments and JSON segment-list playlists (built 2026-11-02, released in v0.14.0)
 - Symptom: a live game recorded 0 bytes for 21 minutes ("Output file #0 does not contain any stream"). Its event page had 24 links and none recordable: the five that resolved were one feed whose segments are PNG images (the page check called two "working" and three "not video", by sampling luck); seven more, provider A's mirrors, answered 403 to every header combination; twelve build their player in JavaScript. Sponsor: "we used to easily get three, now one at best."

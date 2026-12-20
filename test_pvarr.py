@@ -983,6 +983,31 @@ class TestResolutionRetag(unittest.TestCase):
         res = remux_recording(str(src), target_format="mp4", delete_source=True)
         self.assertEqual(res["output_filename"], "2026-09-13_NFL_A_vs_B_240p.mp4")
 
+    @unittest.skipUnless(HAS_FFMPEG, "ffmpeg not installed")
+    def test_a_remux_killed_part_way_leaves_no_file_under_the_final_name(self):
+        # A kill runs no cleanup. FFmpeg's half-written output used to sit
+        # under the finished name, where the library and Plex took it for the
+        # recording.
+        from unittest.mock import patch
+        src = self._ts("2026-09-13_NFL_A_vs_B_720p.ts", "1280x720")
+        final = Path(self.tmp) / "2026-09-13_NFL_A_vs_B_720p.mp4"
+
+        def killed(cmd, **kw):
+            Path(cmd[-1]).write_bytes(b"half a file")
+            raise SystemExit("killed")
+
+        with patch("app.post_processor.probe_video_resolution", return_value="720p"), \
+             patch("app.post_processor.subprocess.run", side_effect=killed):
+            with self.assertRaises(SystemExit):
+                remux_recording(str(src), target_format="mp4")
+        self.assertFalse(final.exists(), "partial output under the finished name")
+        self.assertTrue(src.exists())
+        # The next attempt finishes under the same name and clears the leftover.
+        res = remux_recording(str(src), target_format="mp4")
+        self.assertEqual(res["status"], "success", res.get("error"))
+        self.assertEqual(res["output_filename"], final.name)
+        self.assertEqual([p.name for p in Path(self.tmp).iterdir() if p.suffix == ".part"], [])
+
     def test_failed_remux_releases_the_new_name(self):
         from unittest.mock import patch
         junk = Path(self.tmp) / "2026-09-13_NFL_A_vs_B_1080p.ts"
@@ -3715,6 +3740,35 @@ class TestRebroadcastRoutes(ServerTestCase):
         resp, made = self.start(rebroadcast="true", channel_name="RedZone")
         self.assertEqual(made.get("channel_name"), "RedZone")
         made["ring"].close()
+
+    def _stop_channel(self, reason):
+        from unittest.mock import MagicMock, patch
+        captured = {}
+
+        def build(**kw):
+            rec = MagicMock()
+            rec.get_status_summary.return_value = {"id": "x", "is_running": True}
+            rec.stop_reason = reason
+            captured.update(kw)
+            return rec
+
+        with patch.object(self.server, "StreamFailoverRecorder", side_effect=build), \
+             patch.object(self.server, "notifier", MagicMock()):
+            resp = self.client.post("/api/recordings/start",
+                                    data={"url_primary": "https://example.com/live.m3u8",
+                                          "rebroadcast": "true"})
+            self.assertEqual(resp.status_code, 200)
+            captured["on_completion_callback"](captured["output_filepath"])
+        return [r.get("rebroadcast") for r in self.server.session_store.load_all()
+                if r.get("output_filepath") == captured["output_filepath"]]
+
+    def test_a_channel_stopped_by_a_shutdown_keeps_its_session(self):
+        # resume_decision() brings a channel back after a restart, but only if
+        # its record is still there when the server boots.
+        self.assertEqual(self._stop_channel("shutdown"), [True])
+
+    def test_a_channel_stopped_by_the_operator_is_forgotten(self):
+        self.assertEqual(self._stop_channel("operator"), [])
 
     def test_url_scheme_is_still_validated_for_a_channel(self):
         resp, _ = self.start(rebroadcast="true", url_primary="file:///etc/passwd")
@@ -6666,6 +6720,63 @@ class TestAdStatsSummary(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             out = commercials.read_stats(Path(d))
         self.assertEqual(out["total"], {"count": 0, "duration_sec": 0, "ad_sec": 0, "ad_pct": 0.0})
+
+
+class TestCommercialDetectionIsGentle(unittest.TestCase):
+    """Detection reads and rewrites a multi-GB file for 20-40 minutes; it must
+    not take the disk or CPU from a recording that is still capturing."""
+
+    def test_comskip_and_chapter_writes_run_at_low_priority(self):
+        from unittest.mock import patch
+        seen = []
+
+        def run(cmd, **kw):
+            seen.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, "", "")
+
+        with tempfile.TemporaryDirectory() as d:
+            video = Path(d) / "game.mp4"
+            video.write_bytes(b"x" * 1024)
+            meta = Path(d) / "c.ffmeta"
+            meta.write_text(";FFMETADATA1\n")
+            with patch.object(commercials, "comskip_path", return_value="/usr/bin/comskip"), \
+                 patch.object(commercials.subprocess, "run", side_effect=run):
+                commercials.detect(str(video))
+                commercials.apply_chapters(str(video), str(meta))
+        self.assertEqual(len(seen), 2)
+        for cmd in seen:
+            with self.subTest(cmd=cmd[-1]):
+                if check_deps.find_executable("nice"):
+                    self.assertIn("nice", Path(cmd[0]).name)
+                if check_deps.find_executable("ionice"):
+                    self.assertIn("-c3", cmd)
+
+    def test_only_one_detection_runs_at_a_time(self):
+        import threading
+        from unittest.mock import patch
+        running, peak = [0], [0]
+        lock = threading.Lock()
+
+        def slow(_path, **kw):
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+            time.sleep(0.2)
+            with lock:
+                running[0] -= 1
+            return None
+
+        with patch.object(commercials, "enabled", return_value=True), \
+             patch.object(commercials, "comskip_path", return_value="/usr/bin/comskip"), \
+             patch.object(commercials, "detect", side_effect=slow), \
+             patch.object(commercials.breakcards, "detect", return_value=[]):
+            threads = [threading.Thread(target=commercials.process, args=(f"/r/{i}.mp4",))
+                       for i in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(peak[0], 1)
 
 
 class TestCommercialsNeverDamageARecording(unittest.TestCase):
