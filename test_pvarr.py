@@ -12818,6 +12818,17 @@ class TestBrowserSidecar(unittest.TestCase):
         os.environ["PVARR_BROWSER_URL"] = "ftp://sidecar.example"
         self.assertFalse(self.browser.worth_trying(self.JS_PAGE))
 
+    def test_a_page_whose_scraped_playlist_is_refused_goes_to_the_browser(self):
+        # Seen live: a page held a playlist URL that refused every header
+        # combination (403); in a browser the same page played the game.
+        os.environ["PVARR_BROWSER_URL"] = "http://sidecar.example:8998"
+        page = {"ok": False, "m3u8_url": "https://cdn.example/a.m3u8", "fixable": "headers",
+                "from_page": True}
+        self.assertTrue(self.browser.worth_trying(page))
+        self.assertTrue(self.browser.worth_trying(dict(page, fixable="token")))
+        # The same refusal on a playlist URL given directly: no page to open.
+        self.assertFalse(self.browser.worth_trying(dict(page, from_page=False)))
+
     def test_a_refused_page_says_why(self):
         # The sidecar refuses a page whose host its own DNS server blocks; the
         # reason must reach the card, cleaned and bounded, not just "HTTP 400".

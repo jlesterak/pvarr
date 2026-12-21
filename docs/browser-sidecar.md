@@ -15,8 +15,10 @@ it yourself (`docker build -t pvarr-browser browser/`).
 ## Using it from PVArr
 
 Set `PVARR_BROWSER_URL=http://pvarr-browser-net:8998` on PVArr (the Compose
-example below). Only links whose page loads but holds no playlist go to it; a
-dead playlist, a refused segment, a 404 or a DNS-blocked host never do.
+example below). Only links whose page loads but holds no playlist, or whose
+page lists playlists that all refuse PVArr (403 or a rejected token), go to it;
+a dead playlist, a refused segment, a 404, a DNS-blocked host or a playlist URL
+given directly never do.
 
 - **Find, scheduled scans and the event-page re-check:** only when the probe
   came up short (fewer than three working links, or all from one source).

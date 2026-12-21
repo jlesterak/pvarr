@@ -471,6 +471,13 @@ Scorebug OCR was on this list (2026-11-05, in favour of the page-title check); r
   A file named manifest/playlist/master is now let through whatever its extension
   (`test_a_manifest_named_like_a_segment_is_not_blocked`, fails on the old resolver); the live link then resolved
   in 12 s.
+- [COMPLETED] (2026-12-20) A page that lists a playlist refusing every header combination (403) never went to
+  the sidecar (only pages with no playlist did), although the sidecar opening the same page got a working one;
+  the hockey game that night recorded a regional channel's studio show from the only two feeds PVArr could open.
+  Pages whose scraped playlists are refused (`headers`/`token`) now go to the sidecar too; a playlist URL given
+  directly still does not. Test `test_a_page_whose_scraped_playlist_is_refused_goes_to_the_browser`. Live proof
+  pending (deploy after the game). Related open idea: the in-recording re-check looks at one or two pages in the
+  browser; when the score bug says the teams are missing, it could look wider.
 - [PENDING] The browser sidecar saw no playlist on some event-page links that play in a normal browser (2026-11-19: 3 of 10 pages after 30 s each, one confirmed playing the right game in the sponsor's browser). Find out what the player waits for (a click, a nested frame, a consent overlay) and whether the resolver can do it.
 - [COMPLETED] WebP-wrapped segments with up to 16 trailing pad bytes are unwrapped instead of refused as "not video" (2026-11-19, released in v0.20.2).
 - [COMPLETED] The dashboard shows post-processing (`post_processing` in `/api/status`, amber header, list on Live Recorders) instead of "System Idle" (2026-11-22, released in v0.20.3). `test_status_reports_post_processing_until_it_ends`.

@@ -97,12 +97,17 @@ def browser_timeout() -> int:
 
 
 def worth_trying(probe_result: Dict[str, Any]) -> bool:
-    """True for the JavaScript-player case only: the probe fetched the page and
-    found no playlist in it. A dead playlist, a 404, a refused segment or a
-    DNS-blocked host never goes to the browser, so failover is not slowed."""
-    return (bool(browser_url())
-            and not probe_result.get("ok")
-            and probe_result.get("fixable") == "devtools_m3u8")
+    """True when a browser opening the page could do better than the probe:
+    the page held no playlist (a JavaScript player), or the playlists scraped
+    from it were refused (403, or a rejected token) where the page itself, with
+    its own cookies and referer chain, may get a working one. A dead playlist,
+    a 404, a refused segment, a DNS-blocked host or a playlist URL given
+    directly never goes to the browser, so failover is not slowed."""
+    if not browser_url() or probe_result.get("ok"):
+        return False
+    fixable = probe_result.get("fixable")
+    return fixable == "devtools_m3u8" or (
+        fixable in ("headers", "token") and bool(probe_result.get("from_page")))
 
 
 def _host(page_url: str) -> str:

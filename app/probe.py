@@ -777,6 +777,9 @@ def probe_stream(
             playlists = [resp.url]
         else:
             result["page_title"] = page_title(body)
+            # Playlists scraped from a page: if they all refuse us, a browser
+            # opening the page itself may still get one (browser.worth_trying).
+            result["from_page"] = True
             page_url, playlists = _follow_embeds(
                 page_session, resp.url, body, page_headers, timeout, result["attempts"],
                 allow_private=is_private_url(target))
