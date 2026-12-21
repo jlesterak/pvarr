@@ -65,6 +65,8 @@ def pages(other: str) -> dict:
                      "let state = 'idle'; window.jwplayer = () => ({getState: () => state, setMute() {},"
                      " play() { state = 'buffering'; fetch('/live/jw.m3u8'); }});"
                      "</script></body></html>"),
+        # A manifest named like a segment, redirecting to the real playlist.
+        "/named.html": "<html><body>" + fetch("/live/manifest.ts?u=1") + "</body></html>",
         "/away.html": "<html><body><script>setTimeout(() => location.replace('/'), 100);</script></body></html>",
         # Freezes its own main thread: every call into the page would wait forever.
         "/hang.html": "<html><body><script>setTimeout(() => { for (;;) {} }, 50);</script></body></html>",
@@ -81,6 +83,12 @@ class _Handler(SimpleHTTPRequestHandler):
         path = self.path.split("?")[0]
         if path.endswith(".m3u8"):
             body, ctype = PLAYLIST, "application/vnd.apple.mpegurl"
+        elif path == "/live/manifest.ts":
+            self.send_response(302)
+            self.send_header("Location", "/live/named.m3u8")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            return
         elif path == "/live/list.json":
             body, ctype = SEGMENT_LIST, "application/json"
         elif path in self.routes:
@@ -228,6 +236,11 @@ class TestResolver(unittest.TestCase):
         out = self.run_page("/jw.html")
         self.assertTrue(out["ok"], out)
         self.assertTrue(out["m3u8_url"].endswith("/live/jw.m3u8"))
+
+    def test_a_manifest_named_like_a_segment_is_not_blocked(self):
+        out = self.run_page("/named.html")
+        self.assertTrue(out["ok"], out)
+        self.assertIn("/live/named.m3u8", out["m3u8_url"])
 
     def test_popup_on_click_is_closed_and_stream_found(self):
         out = self.run_page("/popup.html")

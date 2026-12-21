@@ -43,6 +43,9 @@ from netguard import host_of, request_is_private_resolved
 
 BLOCK_TYPES = {"image", "media", "font"}
 SEGMENT_RE = re.compile(r"\.(ts|m4s|aac|mp4|m4a|png|jpe?g|webp|gif)(\?|$)", re.I)
+# A playlist can wear a segment's extension (`manifest.ts` that redirects to
+# the real `.m3u8`): blocking it left the player with nothing to load.
+MANIFEST_NAME_RE = re.compile(r"/(manifest|playlist|master)[^/?#]*\.\w+(\?|#|$)", re.I)
 WAIT_FIRST = 8.0
 NUDGES = 3
 CALL_LIMIT = 5.0               # any single call into the page
@@ -227,6 +230,8 @@ class Resolver:
                     count_blocked(req.url)
                     await r.abort()
                 elif ".m3u8" in req.url.lower():
+                    await r.continue_()
+                elif MANIFEST_NAME_RE.search(req.url):
                     await r.continue_()
                 elif req.resource_type in BLOCK_TYPES or SEGMENT_RE.search(req.url.split("#")[0]):
                     await r.abort()
