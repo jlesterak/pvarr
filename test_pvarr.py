@@ -813,6 +813,12 @@ class TestPostProcessor(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_the_time_limit_grows_with_the_file(self):
+        # 2026-12-27: a 9 GB remux at ~10 MB/s hit a fixed 10-minute limit.
+        from app.post_processor import remux_timeout
+        self.assertEqual(remux_timeout(50_000_000), 600)
+        self.assertGreater(remux_timeout(9_000_000_000), 2 * 9_000_000_000 / 10_000_000)
+
     def test_missing_source_fails_cleanly(self):
         res = remux_recording(str(Path(self.tmp) / "ghost.ts"))
         self.assertEqual(res["status"], "failed")

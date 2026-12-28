@@ -16,6 +16,16 @@ from app.naming import probe_video_resolution, reserve_output_path, retag_resolu
 
 logger = logging.getLogger("PVArrPostProcessor")
 
+# The remux only guards against a hung FFmpeg, so its limit grows with the file:
+# a fixed 10 minutes gave up on a healthy 9 GB remux on a busy disk that managed
+# about 10 MB/s. The faststart pass reads and writes the file a second time.
+REMUX_MIN_TIMEOUT_SEC = 600
+REMUX_SLOWEST_BYTES_PER_SEC = 2_000_000
+
+
+def remux_timeout(size_bytes: int) -> int:
+    return max(REMUX_MIN_TIMEOUT_SEC, size_bytes // REMUX_SLOWEST_BYTES_PER_SEC)
+
 
 def remux_recording(
     ts_filepath: str,
@@ -87,7 +97,8 @@ def remux_recording(
 
     logger.info(f"Starting post-processing remux: {source_path.name} -> {dest_path.name}...")
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        res = subprocess.run(cmd, capture_output=True, text=True,
+                             timeout=remux_timeout(source_path.stat().st_size))
         if res.returncode == 0 and part_path.exists() and part_path.stat().st_size > 0:
             os.replace(part_path, dest_path)
             logger.info(f"Remux successful! Final size: {dest_path.stat().st_size / (1024*1024):.2f} MB")

@@ -39,6 +39,9 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   with a backup the timeout is unchanged. `test_the_only_source_gets_longer_before_it_counts_as_frozen`. Live proof, same
   evening: two hours on the patched build with pauses of 16-18 s waited out on the same connection, and none abandoned as
   a freeze. The one drop in that time was the source ending its stream, which this does not address (~50 s without data).
+- [COMPLETED] Same recording, after it ended: the remux had a fixed 10-minute limit, too short for a 9 GB file on a busy
+  disk moving ~10 MB/s. The limit now grows with the file (`remux_timeout`, 2 MB/s at the slowest).
+  `test_the_time_limit_grows_with_the_file`. A remux that fails still keeps the `.ts`.
 - [PENDING] Only a playlist that lists segments is flagged. A master playlist whose variants roll their tokens is not;
   wait for a real case.
 
