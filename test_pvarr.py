@@ -2094,12 +2094,13 @@ class TestFreezeFailover(FailoverLoopTestCase):
     _FakeProc, and its argv records which URL FFmpeg was pointed at.
     """
 
-    def drive(self, urls, procs, end_time=None, on_popen=None):
+    def drive(self, urls, procs, end_time=None, on_popen=None, only_source_sec=0):
         from unittest.mock import patch
         rec = StreamFailoverRecorder("test-id", urls, self.out,
                                      freeze_timeout_sec=0, min_free_gb=0,
                                      end_time=end_time)
         rec.READ_POLL_SEC = 0.01
+        rec.ONLY_SOURCE_FREEZE_SEC = only_source_sec
         rec.STARTUP_GRACE_SEC = 0
         rec._failover_delay = lambda wrapped: 0.0
         rec.proxy_starts = []
@@ -2154,6 +2155,15 @@ class TestFreezeFailover(FailoverLoopTestCase):
         self.assertEqual(inputs, ["http://a/1.m3u8",
                                   "http://127.0.0.1:8090/channel/cand_0"])
         self.assertEqual(rec.status, "completed")
+
+    def test_the_only_source_gets_longer_before_it_counts_as_frozen(self):
+        # 2026-12-27: a source publishing in bursts up to 12 s apart tripped the
+        # 15 s timeout every few minutes, and each reconnect to it lost video.
+        def frozen_for(urls):
+            rec, _ = self.drive(urls, [_FakeProc([b"x" * 4096])], only_source_sec=1)
+            return next(l for l in rec.log_history if "Stream freeze detected" in l)
+        self.assertIn("for 1s", frozen_for(["http://a/1.m3u8"]))
+        self.assertIn("for 0s", frozen_for(["http://a/1.m3u8", "http://b/2.m3u8"]))
 
     def test_a_clean_exit_inside_the_window_fails_over(self):
         # 2026-10-11: FFmpeg exited 0 seconds after a reconnect and the
@@ -2488,6 +2498,7 @@ class TestFreezeDetection(unittest.TestCase):
         # Default 0 so the tests that are about the freeze path keep tripping
         # instantly; the startup-grace tests set it deliberately.
         rec.STARTUP_GRACE_SEC = startup_grace
+        rec.ONLY_SOURCE_FREEZE_SEC = 0
         proc = _FakeProc(chunks, returncode, close_stdout=close_stdout,
                          stderr_lines=stderr_lines, delay_before=delay_before)
         try:
@@ -13253,6 +13264,7 @@ class TestNoDataAndStalls(unittest.TestCase):
                                      freeze_timeout_sec=0, min_free_gb=0)
         rec.READ_POLL_SEC = 0.01
         rec.STARTUP_GRACE_SEC = 0
+        rec.ONLY_SOURCE_FREEZE_SEC = 0
         proc = _FakeProc([b"x" * 188], None)
         try:
             with patch("app.recorder.subprocess.Popen", return_value=proc):

@@ -701,6 +701,11 @@ class StreamFailoverRecorder:
     # FFmpeg's own -rw_timeout. Only a candidate that is connected but slow ever
     # spends this budget.
     STARTUP_GRACE_SEC = 30
+
+    # Shortest freeze timeout while there is no other source to move to. Some
+    # sources publish in bursts, up to ~12 s apart; dropping one to reconnect
+    # to the same source gets no video sooner and loses what it lists meanwhile.
+    ONLY_SOURCE_FREEZE_SEC = 30
     # Tail of FFmpeg's stderr kept for diagnostics when an attempt fails.
     STDERR_TAIL_LINES = 15
     # Only tail lines this recent are reported as the cause of a failure. The
@@ -2783,10 +2788,12 @@ class StreamFailoverRecorder:
                 # The grace never applies to a stream that has already
                 # delivered, so a mid-recording stall is still caught as fast as
                 # it always was.
+                # With no backup to move to, it waits longer.
                 started = written_for_this_session > 0
                 idle_budget = (
-                    self.freeze_timeout_sec if started
-                    else max(self.freeze_timeout_sec, self.STARTUP_GRACE_SEC)
+                    max(self.freeze_timeout_sec, self.STARTUP_GRACE_SEC) if not started
+                    else self.freeze_timeout_sec if self.has_next_candidate
+                    else max(self.freeze_timeout_sec, self.ONLY_SOURCE_FREEZE_SEC)
                 )
                 if (time.time() - last_write_time) > idle_budget:
                     candidate.fail_count += 1

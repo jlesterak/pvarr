@@ -33,6 +33,10 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   (`rolling_token`), it is read through the loopback relay, and a reload refused with 401/403/410 is retried with the
   newest token the playlist handed out, which then stays in use. A playlist whose first token keeps working is untouched.
   Proven by `TestPlaylistTokenRenewedOnEveryReload` and live: 75 s unbroken from the same source, then the recording itself.
+- [COMPLETED] Same recording, next symptom: the source published in bursts up to ~12 s apart, and with the segment download
+  that reached the 15 s freeze timeout every few minutes. Each trip dropped a live connection to reconnect to the same
+  source and lost ~15 s. With no other source to move to, a freeze now takes at least 30 s (`ONLY_SOURCE_FREEZE_SEC`);
+  with a backup the timeout is unchanged. `test_the_only_source_gets_longer_before_it_counts_as_frozen`. Live proof pending.
 - [PENDING] Only a playlist that lists segments is flagged. A master playlist whose variants roll their tokens is not;
   wait for a real case.
 
