@@ -26,6 +26,16 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   if this is ever exposed — note that adding Basic auth would break the Plex and
   Emby tuner fetches unless `/live/*` is exempted or given a token parameter.
 
+## Playlist token renewed on every reload (2026-12-27)
+- [COMPLETED] Symptom: a recording with one working source dropped every ~35 s and lost ~10 s each time (142 s without
+  data in the first 9 min). The playlist URL's token was good for 30 s; each reply carried the next token on its segment
+  links, and FFmpeg kept reloading with the first until it was refused. Fix: the probe flags such a playlist
+  (`rolling_token`), it is read through the loopback relay, and a reload refused with 401/403/410 is retried with the
+  newest token the playlist handed out, which then stays in use. A playlist whose first token keeps working is untouched.
+  Proven by `TestPlaylistTokenRenewedOnEveryReload` and live: 75 s unbroken from the same source, then the recording itself.
+- [PENDING] Only a playlist that lists segments is flagged. A master playlist whose variants roll their tokens is not;
+  wait for a real case.
+
 ## Held browser session for in-page decrypted playlists (2026-12-18, in design)
 - [COMPLETED] `pngwrap`: a third segment packing, a minimal PNG (a tiny image's chunks, no IEND) followed by plain
   MPEG-TS, is unwrapped by slicing, with no image decode. Test `test_plain_ts_after_a_minimal_png_is_unwrapped_without_a_decode`;

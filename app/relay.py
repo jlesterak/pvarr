@@ -19,6 +19,9 @@ Segments packaged inside PNG or WebP images (`app/pngwrap.py`) are the exception
 `unwrap_segments` the relay also serves the segments, fetching each image and
 handing FFmpeg the MPEG-TS inside it. Then all of the video passes through
 here (a few Mbps on loopback, and an FFmpeg image decode per segment).
+
+A playlist whose token lasts seconds and which puts the next token on its
+segment links is reloaded with the latest one, once the first is refused.
 """
 
 import re
@@ -26,11 +29,12 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlsplit
 
 from app import pngwrap
-from app.probe import NoPrivateRedirects, as_playlist, is_private_url, private_playlist_uri
+from app.probe import (NoPrivateRedirects, as_playlist, is_private_url,
+                       private_playlist_uri, renewed_url)
 
 # A master playlist lists a handful of variants and renditions; this only
 # bounds memory if an upstream lists something absurd.
@@ -111,6 +115,9 @@ class PlaylistRelay:
         self._pool: Optional[ThreadPoolExecutor] = None
         self._stopped = False
         self._last_good: Dict[int, Tuple[float, bytes]] = {}
+        # Playlist URL with the newest token its own segments carried.
+        self._renewed: Dict[int, str] = {}
+        self._rolling: Set[int] = set()     # playlists whose first token was refused
         self._headers = dict(headers)
         self._fetch = fetch or browser_tls_fetch
         self._lock = threading.Lock()
@@ -187,12 +194,20 @@ class PlaylistRelay:
             if not 0 <= index < len(self._playlists):
                 return 404, b""
             upstream = self._playlists[index]
+            renewed = self._renewed.get(index)
+            if renewed and index in self._rolling:
+                upstream = renewed
         if not _is_web_url(upstream):
             return 403, b""
         if index and not self._allow_private and is_private_url(upstream):
             return 403, b""
         try:
             status, body, final_url = self._fetch(upstream, self._headers, FETCH_TIMEOUT)
+            if status in (401, 403, 410) and renewed and renewed != upstream:
+                status, body, final_url = self._fetch(renewed, self._headers, FETCH_TIMEOUT)
+                if status == 200:   # the first token is spent: stay on the renewed one
+                    self._rolling.add(index)
+                    upstream = renewed
         except Exception:  # any upstream failure is FFmpeg's to retry
             return self._stale(index, 502)
         if status != 200:
@@ -208,6 +223,9 @@ class PlaylistRelay:
         # skip one segment cleanly; it retries and then fails over.
         if not self._allow_private and private_playlist_uri(text, base):
             return 403, b""
+        renewed = renewed_url(upstream, text, base)
+        if renewed:
+            self._renewed[index] = renewed
         listed: List[int] = []
         rewritten = self.rewrite(text, base, listed).encode("utf-8")
         with self._lock:

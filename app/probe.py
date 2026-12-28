@@ -23,7 +23,7 @@ import re
 import socket
 import time
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, urljoin, urlparse, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlencode, urljoin, urlparse, urlsplit
 
 import requests
 
@@ -704,6 +704,7 @@ def probe_stream(
         "segment_ok": None,
         "wrapped": False,
         "json_playlist": False,
+        "rolling_token": False,
         "impersonate": False,
         "attempts": [],
         "message": "",
@@ -944,6 +945,8 @@ def _try_playlist(fetch_session, plain_session, playlist_url, headers, impersona
             "headers_required": [k for k in ("Referer", "Cookie") if headers.get(k)],
             "impersonate": impersonate,
             "json_playlist": json_list,
+            "rolling_token": bool(renewed_url(
+                resp.url, body.decode("utf-8", errors="replace"), resp.url)),
         }
     )
 
@@ -1081,6 +1084,8 @@ def _describe(result: Dict[str, Any]) -> str:
         parts.append("no special headers")
     if result.get("json_playlist"):
         parts.append("playlist delivered as a JSON segment list (relayed)")
+    if result.get("rolling_token"):
+        parts.append("playlist token is renewed on every reload (relayed)")
     if result.get("impersonate"):
         parts.append("playlist only served to a browser TLS profile (relayed)")
     if result.get("wrapped"):
@@ -1182,6 +1187,28 @@ _TOKEN_QUERY_KEYS = (
 # neither of which happens in a human-written path segment.
 _HEX_SEGMENT = re.compile(r"^[0-9a-f]{16,}$", re.I)
 _MIXED_CASE_SEGMENT = re.compile(r"^(?=.*[a-z])(?=.*[A-Z])[A-Za-z0-9_\-]{16,}$")
+
+
+def renewed_url(playlist_url: str, text: str, base: str) -> Optional[str]:
+    """`playlist_url` carrying the newer access token its own segments carry.
+
+    Some origins give a playlist URL a token good for well under a minute and
+    put the next one on the segment links of every reply; their players reload
+    with that one. None unless the newest segment is on the same origin and
+    has the same token parameter with another value.
+    """
+    lines = [line.strip() for line in text.splitlines()]
+    newest = next((line for line in reversed(lines)
+                   if line and not line.startswith("#")), None)
+    if newest is None or "#EXT-X-STREAM-INF" in text:
+        return None
+    parts, segment = urlsplit(playlist_url), urlsplit(urljoin(base, newest))
+    if (parts.scheme, parts.netloc) != (segment.scheme, segment.netloc):
+        return None
+    fresh = {k: v for k, v in parse_qsl(segment.query) if k.lower() in _TOKEN_QUERY_KEYS}
+    query = parse_qsl(parts.query, keep_blank_values=True)
+    renewed = [(k, fresh.get(k, v)) for k, v in query]
+    return None if renewed == query else parts._replace(query=urlencode(renewed)).geturl()
 
 
 def looks_tokenised(url: str) -> bool:

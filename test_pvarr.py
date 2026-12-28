@@ -8285,6 +8285,46 @@ class TestRelayRoutesNestedPlaylistsByTag(unittest.TestCase):
         self.assertIn("\nhttps://edge.example/hls/seg1.ts\n", text)
 
 
+class TestPlaylistTokenRenewedOnEveryReload(unittest.TestCase):
+    """Field case 2026-12-27: a playlist token good for 30 s, with the next one
+    on the segment links of each reply. FFmpeg reloaded with the first and the
+    recording dropped every 35 s."""
+
+    @staticmethod
+    def _origin(life):
+        """A fetch whose token n is served until `life` reloads after issue."""
+        clock = {"n": 0}
+
+        def fetch(url, headers, timeout, *rest):
+            clock["n"] += 1
+            token = int(url.rsplit("token=", 1)[1])
+            if clock["n"] - token > life:
+                return 403, b"expired", url
+            seg = f"#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\n{clock['n']}.ts?token={clock['n']}\n"
+            return 200, seg.encode(), url
+        return fetch
+
+    def test_the_relay_outlives_the_first_token(self):
+        from app.relay import PlaylistRelay
+        relay = PlaylistRelay("https://a.example/x/index.m3u8?token=0", {}, fetch=self._origin(3))
+        self.assertEqual([relay.serve(0)[0] for _ in range(20)], [200] * 20)
+
+    def test_a_refusal_with_no_newer_token_is_passed_on(self):
+        from app.relay import PlaylistRelay
+        relay = PlaylistRelay("https://a.example/x/index.m3u8?token=0", {}, fetch=self._origin(0))
+        self.assertEqual(relay.serve(0)[0], 403)
+
+    def test_only_a_newer_token_from_the_same_origin_counts(self):
+        from app.probe import renewed_url
+        url = "https://a.example/x/index.m3u8?id=7&token=old"
+
+        def after(segment):
+            return renewed_url(url, f"#EXTM3U\n#EXTINF:5,\n{segment}\n", url)
+        self.assertEqual(after("1.ts?token=new"), "https://a.example/x/index.m3u8?id=7&token=new")
+        for segment in ("1.ts", "1.ts?token=old", "1.ts?id=8", "https://cdn.example/1.ts?token=new"):
+            self.assertIsNone(after(segment), segment)
+
+
 class TestPlaylistRelayRecordsAGatedStream(unittest.TestCase):
     """Phase 18, end to end with real FFmpeg and real curl_cffi.
 

@@ -601,6 +601,10 @@ class CandidateStream:
         # Segments are video packed inside PNG/WebP images (app.pngwrap): the relay
         # serves FFmpeg the MPEG-TS inside them. Set by the probe on every connect.
         self.png_wrapped: bool = False
+        # The playlist's token expires in seconds and each reload hands out the
+        # next one; FFmpeg reloads with the first, the relay with the latest.
+        # Set by the probe on every connect.
+        self.rolling_token: bool = False
         # The playlist is a JSON segment list FFmpeg cannot read; the relay
         # serves it as m3u8. Set by the probe on every connect.
         self.json_playlist: bool = False
@@ -658,6 +662,7 @@ class CandidateStream:
             "detect_note": self.detect_note,
             "used_proxy": self.used_proxy,
             "needs_relay": self.needs_relay,
+            "rolling_token": self.rolling_token,
             "png_wrapped": self.png_wrapped,
             "json_playlist": self.json_playlist,
             "fail_count": self.fail_count,
@@ -990,6 +995,7 @@ class StreamFailoverRecorder:
         """
         candidate.slug = candidate.slug or f"cand_{self.current_candidate_index}"
         candidate.needs_relay = False
+        candidate.rolling_token = False
         candidate.png_wrapped = False
         candidate.json_playlist = False
         candidate.dns_blocked = False
@@ -1072,6 +1078,7 @@ class StreamFailoverRecorder:
         levels = usable_variants(candidate.m3u8_url, candidate.variants)
         candidate.declared_kbps = levels[0]["kbps"] if levels else None
         candidate.needs_relay = bool(result.get("impersonate"))
+        candidate.rolling_token = bool(result.get("rolling_token"))
         candidate.png_wrapped = bool(result.get("wrapped"))
         candidate.json_playlist = bool(result.get("json_playlist"))
         candidate.referer = result.get("referer", "")
@@ -3109,7 +3116,7 @@ class StreamFailoverRecorder:
                                   f"({describe_level(level['kbps'], level['height'])}) "
                                   "because the connection could not keep up.", "WARN")
                     if (level or candidate.needs_relay or candidate.png_wrapped
-                            or candidate.json_playlist):
+                            or candidate.json_playlist or candidate.rolling_token):
                         try:
                             relay = PlaylistRelay(level["url"] if level else candidate.m3u8_url,
                                                   self._relay_headers(candidate),
@@ -3120,6 +3127,8 @@ class StreamFailoverRecorder:
                                 "segments are video packed inside images, unwrapping them"
                                 if candidate.png_wrapped else "",
                                 "playlist is a JSON segment list" if candidate.json_playlist else "",
+                                "playlist token is renewed on every reload"
+                                if candidate.rolling_token else "",
                                 "playlist is only served to a browser TLS profile"
                                 if candidate.needs_relay else "")))
                             why = why[:1].upper() + why[1:]

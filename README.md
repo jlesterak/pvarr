@@ -27,7 +27,7 @@ What you record is your responsibility.
 - **No decrypting a player's playlists.** PVArr records playlists a browser can fetch as they are; a player that decrypts its playlist inside the page is not supported.
 - **No site-specific code or stream lists.** Requests for either are closed. Don't post stream URLs in issues; **Copy trace** on the dashboard strips tokens for you.
 
-Streams are HLS. Packagings seen on event pages are read as well: segments packed inside PNG or WebP images and playlists delivered as JSON segment lists ([details](docs/finding-streams.md)). Those pass the video through PVArr itself: an FFmpeg image decode per PNG segment (about 0.1 s on a desktop, several times that on a Raspberry Pi; WebP needs none) and a few Mbps on loopback.
+Streams are HLS. Packagings seen on event pages are read as well: segments packed inside PNG or WebP images and playlists delivered as JSON segment lists ([details](docs/finding-streams.md)). Those pass the video through PVArr itself: an FFmpeg image decode per PNG segment (about 0.1 s on a desktop, several times that on a Raspberry Pi; WebP needs none) and a few Mbps on loopback. A playlist whose token lasts only seconds and which hands out the next one on every reload is followed through the same relay, playlist only: the video still goes straight to FFmpeg.
 
 PVArr sends no telemetry and contacts nothing except the URLs you give it (and ESPN's public team list, only when a maintainer runs the `--refresh` command).
 
