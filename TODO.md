@@ -36,7 +36,9 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
 - [COMPLETED] Same recording, next symptom: the source published in bursts up to ~12 s apart, and with the segment download
   that reached the 15 s freeze timeout every few minutes. Each trip dropped a live connection to reconnect to the same
   source and lost ~15 s. With no other source to move to, a freeze now takes at least 30 s (`ONLY_SOURCE_FREEZE_SEC`);
-  with a backup the timeout is unchanged. `test_the_only_source_gets_longer_before_it_counts_as_frozen`. Live proof pending.
+  with a backup the timeout is unchanged. `test_the_only_source_gets_longer_before_it_counts_as_frozen`. Live proof, same
+  evening: two hours on the patched build with pauses of 16-18 s waited out on the same connection, and none abandoned as
+  a freeze. The one drop in that time was the source ending its stream, which this does not address (~50 s without data).
 - [PENDING] Only a playlist that lists segments is flagged. A master playlist whose variants roll their tokens is not;
   wait for a real case.
 
