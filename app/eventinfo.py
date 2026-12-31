@@ -54,7 +54,7 @@ MAX_LD_ITEMS = 200      # schema.org objects examined across all blocks
 MAX_VS_TEXT = 200
 
 _EPOCH_ATTRS = {"data-timestamp", "data-time", "data-start", "data-start-time",
-                "data-starttime", "data-unix", "data-epoch", "data-date"}
+                "data-starttime", "data-unix", "data-epoch", "data-date", "data-ts"}
 _EARLIEST, _LATEST = 1_577_836_800, 4_102_444_800   # 2020 .. 2100
 _VS_RE = re.compile(r"^\s*(?:watch\s+)?(.+?)\s+(?:vs\.?|v\.?|@|-|–)\s+(.+?)\s*$", re.I)
 _TAIL_RE = re.compile(r"\s+(?:live\b|stream\b|online\b|free\b).*$", re.I)
@@ -416,6 +416,25 @@ def _label_after(chunks: List[str], teams: Tuple[str, str]) -> str:
     return ""
 
 
+def _text_game(chunks: List[str], timed: bool) -> Optional[Tuple[Tuple[str, str], str]]:
+    """((team A, team B), league) for a link that names its game in its own
+    text ("A vs B") and not in a title attribute, or None.
+
+    Any prose can say "vs" ("Cats vs Dogs: which is cheaper"), so the link
+    must also carry a start time, or both names must be known teams.
+    """
+    for i, text in enumerate(chunks):
+        pair = _split_vs(text) if _NAMES_A_GAME.search(text) else None
+        if not pair:
+            continue
+        if not timed and not (tags.find_team(pair[0]) and tags.find_team(pair[1])):
+            return None
+        # The league can be on either side of the name; a clock can be too.
+        rest = chunks[i + 1:] + chunks[:i]
+        return pair, next((c for c in rest if len(c) <= 40 and tags.resolve_league(c)), "")
+    return None
+
+
 def _page_event(scan: _Scan, page_url: str) -> Optional[Dict[str, Any]]:
     found = _from_ld(scan.ld)
     teams, label, ts = None, "", scan.page.get("ts")
@@ -481,10 +500,15 @@ def parse(html: str, page_url: str) -> Dict[str, Any]:
         pair = _split_vs(link["title"], backed)
         if not pair and len(chunks) >= 2 and tags.find_team(chunks[0]) and tags.find_team(chunks[1]):
             pair = (chunks[0], chunks[1])
-        if not pair:
-            continue
+        if pair:
+            label = _label_after(chunks, pair)
+        else:
+            named = _text_game(chunks, bool(link.get("ts")))
+            if not named:
+                continue
+            pair, label = named
         seen.add(url.rstrip("/"))
-        ev = _event(pair[0], pair[1], _label_after(chunks, pair), link.get("ts"), chunks, url)
+        ev = _event(pair[0], pair[1], label, link.get("ts"), chunks, url)
         events.append(ev)
         if len(events) >= MAX_EVENTS:
             break

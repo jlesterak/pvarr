@@ -226,6 +226,11 @@ event-page check too, so doing it right at a kick-off delays that game's
 check by up to a minute. A listing page on the internet cannot list a game
 whose link points into your local network; such links are left out.
 
+A game is read from a link's title, from two known team names side by side, or
+from the link's own text ("A vs B"). In that last case the link must also carry
+a start time, or both names must be teams PVArr knows, so an article that says
+"vs" is not taken for a game.
+
 ### Following a team
 
 Under the saved pages, **Followed teams** keeps a list of teams (pick the

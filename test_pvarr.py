@@ -10091,6 +10091,20 @@ class TestEventInfo(unittest.TestCase):
         self.assertEqual(evs[2]["start_at"], 1792455300.0)
         self.assertEqual(evs[1]["url"], "https://soccer.example/watch-3-unknown/")
 
+    def test_listing_page_that_names_games_in_the_link_text(self):
+        # 2026-12-30: a readable listing page gave no games at all: names in
+        # the link text (no title attribute), start times in data-ts.
+        page = """<ul>
+<li><a href="/a-2026-12-31/"><span data-ts="1798758000">23:00</span><img alt="NHL">
+ <span>Colorado Avalanche vs Utah Mammoth<small>NHL</small></span></a></li>
+<li><a href="/b/"><span>NCAAB</span><span>Montana State Bobcats vs Colorado State Rams</span></a></li>
+<li><a href="/c/">Cats vs Dogs: which is cheaper</a></li><li><a href="/d/">About us</a></li></ul>"""
+        evs = eventinfo.parse(page, "https://events.example/")["events"]
+        self.assertEqual([(e["team_a"], e["team_b"], e["sport"], e["start_at"]) for e in evs], [
+            ("Montana State Bobcats", "Colorado State Rams", "NCAAM", None),
+            ("Colorado Avalanche", "Utah Mammoth", "NHL", 1798758000.0)])
+        self.assertEqual(evs[1]["url"], "https://events.example/a-2026-12-31/")
+
     def test_schema_org_event_data_wins(self):
         ev = eventinfo.parse(LD_PAGE, "https://events.example/g")["event"]
         self.assertEqual((ev["team_a"], ev["team_b"], ev["sport"]),

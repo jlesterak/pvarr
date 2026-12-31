@@ -4,6 +4,9 @@ All notable changes to PVArr are listed here, in [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Fixed
+- A listing page that names its games in the link text ("A vs B"), or gives start times in `data-ts`, now lists them; it used to answer "No teams or games found".
+
 ## [0.24.2] - 2026-12-18
 
 ### Fixed

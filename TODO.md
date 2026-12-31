@@ -26,6 +26,12 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   if this is ever exposed — note that adding Basic auth would break the Plex and
   Emby tuner fetches unless `/live/*` is exempted or given a token parameter.
 
+## Followed teams went blind when the list pages were refused (2026-12-30)
+- [COMPLETED] A second list page that needs no FlareSolverr could not stand in: it named its games in the link text and
+  put start times in `data-ts`, and the reader looked only at link titles. It reads both now; against the saved page, 94
+  games where there were none. `test_listing_page_that_names_games_in_the_link_text`.
+- [PENDING] Prove live: a followed game scheduled from such a page and recorded.
+
 ## Playlist token renewed on every reload (2026-12-27)
 - [COMPLETED] Symptom: a recording with one working source dropped every ~35 s and lost ~10 s each time (142 s without
   data in the first 9 min). The playlist URL's token was good for 30 s; each reply carried the next token on its segment
