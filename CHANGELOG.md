@@ -5,10 +5,13 @@ All notable changes to PVArr are listed here, in [Keep a Changelog](https://keep
 ## [Unreleased]
 
 ### Added
+- A followed team's game that a page lists without a start time, or without saying which sport, is scheduled at the time and in the league ESPN's public schedule gives. Requests name the league and date only.
 - One notification when a saved list page cannot be read two times in a row, since followed games listed only there are not scheduled.
 
 ### Fixed
-- A listing page that names its games in the link text ("A vs B"), or gives start times in `data-ts`, now lists them; it used to answer "No teams or games found".
+- A listing page that names its games in the link text ("A vs B"), or gives start times in `data-ts`, now lists them; it used to answer "No teams or games found". Short school names count when the link names the league.
+- College games are looked up in the full Division I and FBS schedule. Only the ranked and featured games were read before, so most college games never got the game id that picks the right stream.
+- A women's college game is no longer listed as the men's game of the same schools.
 
 ## [0.24.2] - 2026-12-18
 

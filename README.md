@@ -29,7 +29,7 @@ What you record is your responsibility.
 
 Streams are HLS. Packagings seen on event pages are read as well: segments packed inside PNG or WebP images and playlists delivered as JSON segment lists ([details](docs/finding-streams.md)). Those pass the video through PVArr itself: an FFmpeg image decode per PNG segment (about 0.1 s on a desktop, several times that on a Raspberry Pi; WebP needs none) and a few Mbps on loopback. A playlist whose token lasts only seconds and which hands out the next one on every reload is followed through the same relay, playlist only: the video still goes straight to FFmpeg.
 
-PVArr sends no telemetry and contacts nothing except the URLs you give it (and ESPN's public team list, only when a maintainer runs the `--refresh` command).
+PVArr sends no telemetry and contacts nothing except the URLs you give it and ESPN's public API. From that it reads a day's schedule for a league, to recognise the game being recorded and to find the start time of a followed team's game that a page lists without one. The request names the league and the date, not your teams.
 
 ---
 

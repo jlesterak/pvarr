@@ -1898,6 +1898,17 @@ def _recording_now() -> bool:
     return any(r.is_running for r in list(active_recorders.values()))
 
 
+def _followed_reader(teams: List[Dict[str, Any]], boards: Dict[tuple, list]):
+    """aggregator.read_event, then follows.fill_from_schedule on what it
+    listed. Both block, so both run on the scan's daemon thread."""
+    def read(*args, **kwargs):
+        result = aggregator.read_event(*args, **kwargs)
+        if result.get("ok") and result.get("events"):
+            result["events"] = follows.fill_from_schedule(result["events"], teams, time.time(), boards)
+        return result
+    return read
+
+
 async def _follow_pass() -> Optional[int]:
     """Read the saved list pages and schedule followed teams' games. Returns
     how many schedules were made, or None when a recording is running: page
@@ -1918,6 +1929,7 @@ async def _follow_pass() -> Optional[int]:
         return None
     began = time.monotonic()
     made: List[Dict[str, Any]] = []
+    boards: Dict[tuple, list] = {}        # public schedule answers, one pass
     blind: List[str] = []                 # pages that just reached the notify count
     read = skipped = unread = 0
     first = _follow_next % len(pages)
@@ -1933,7 +1945,8 @@ async def _follow_pass() -> Optional[int]:
             _aggregate_holder = "follow"
             try:
                 result = await _scan_in_daemon_thread(
-                    "follow", page["url"], None, None, fs_retry=True, scan=aggregator.read_event)
+                    "follow", page["url"], None, None, fs_retry=True,
+                    scan=_followed_reader(teams, boards))
             except Exception as exc:
                 result = {"ok": False, "message": str(exc)}
             finally:

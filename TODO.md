@@ -34,7 +34,16 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
 - [COMPLETED] A second list page that needs no FlareSolverr could not stand in: it named its games in the link text and
   put start times in `data-ts`, and the reader looked only at link titles. It reads both now; against the saved page, 94
   games where there were none. `test_listing_page_that_names_games_in_the_link_text`.
+- [COMPLETED] The readable pages that carry college games gave no usable start time (none at all, or one without a time zone),
+  short school names, or no sport, so a followed college game was still skipped. The reader now accepts short names when the
+  link names the league and marks a league it only guessed; `follows.fill_from_schedule` takes the start and the league from
+  the public schedule. `TestFollowedGameFromPublicSchedule`. Against two live pages the same evening, both gave the
+  followed game its right league and time; one had listed it as another sport.
+- [COMPLETED] The public schedule answered with only the ranked and featured college games (4 of 51 that day), so the game id
+  lookup (v0.24.0) missed most college games. It asks for all of Division I / FBS now.
 - [PENDING] Prove live: a followed game scheduled from such a page and recorded.
+- [PENDING] A followed game listed on two pages is scheduled from the first one read; the other page is not a fallback if
+  its links do not work.
 
 ## Playlist token renewed on every reload (2026-12-27)
 - [COMPLETED] Symptom: a recording with one working source dropped every ~35 s and lost ~10 s each time (142 s without

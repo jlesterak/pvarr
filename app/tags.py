@@ -10,8 +10,9 @@ league, "packe" offers the Green Bay Packers -- so the same team is spelt the
 same way every time.
 
 The data is a snapshot shipped in the repo (`app/data/teams.json`), read once
-and searched in memory. Nothing here touches the network at runtime: PVArr is
-meant to keep working with the internet down. The snapshot is refreshed by
+and searched in memory; suggestions never touch the network. Only a game's id
+and start time (`game_id`, `listed_starts`) are asked of the provider at
+runtime, and a failure there costs nothing else. The snapshot is refreshed by
 hand, by a maintainer, with
 
     python3 -m app.tags --refresh
@@ -20,8 +21,8 @@ which asks a `TeamProvider` for each league's teams. The default provider is
 ESPN's public JSON API -- free, no key, and the only free source found that
 covers the NCAA (measured 2026-10-05: 762 college football teams, 362 men's
 and 362 women's basketball). It is unofficial and could change without
-notice; that is acceptable *because* it is only consulted on refresh, and a
-league that fails to refresh keeps its previous teams. A keyed provider can be
+notice; that is acceptable *because* every use has a fallback: a league that
+fails to refresh keeps its previous teams, a failed lookup changes nothing. A keyed provider can be
 added later by subclassing `TeamProvider` and registering it in `PROVIDERS`.
 """
 
@@ -33,9 +34,10 @@ import sys
 import tempfile
 import unicodedata
 import time
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
 DATA_FILE = Path(__file__).resolve().parent / "data" / "teams.json"
 MAX_SUGGESTIONS = 15
@@ -228,6 +230,28 @@ def find_team(name: str) -> List[tuple]:
     return list(_names_by_fold().get(_fold(name), []))
 
 
+@lru_cache(maxsize=64)
+def _names_in_league(league_id: str) -> Dict[str, frozenset]:
+    index: Dict[str, set] = {}
+    for row in load_snapshot().get("leagues", {}).get(league_id, []):
+        name, _abbr, location, nickname = (list(row) + ["", "", "", ""])[:4]
+        for text in (name, location, nickname):
+            if text:
+                index.setdefault(_fold(text), set()).add(name)
+    return {k: frozenset(v) for k, v in index.items()}
+
+
+def find_in_league(name: str, league: str) -> str:
+    """The canonical name of the one team in `league` a page calls `name`:
+    its full name, place or nickname ("Wisconsin" in NCAAM). "" when the
+    league is unknown, or no team or several fit ("New York" in the NHL)."""
+    known = resolve_league(league)
+    if not known or not name or len(name) > 100:
+        return ""
+    fits = _names_in_league(known["id"]).get(_fold(name), frozenset())
+    return next(iter(fits)) if len(fits) == 1 else ""
+
+
 @lru_cache(maxsize=256)
 def is_hockey(sport: str) -> bool:
     """A recording's sport field (a league id or alias) names a hockey league.
@@ -293,16 +317,59 @@ class ESPNProvider(TeamProvider):
     def teams(self, league: Dict) -> List[List[str]]:
         return parse_espn_teams(self.fetch(league["espn"]))
 
+    # Without a group the provider lists only the ranked and featured college
+    # games (measured 2026-12-30: 4 of that day's 51). 50 is Division I, 80 FBS.
+    GROUPS = {"football/college-football": 80, "basketball/mens-college-basketball": 50,
+              "basketball/womens-college-basketball": 50}
+
     def scoreboard(self, path: str, date: str) -> Dict:
         """One day's games for a league path, `date` as YYYYMMDD."""
         import requests
-        resp = requests.get(f"{self.BASE}/{path}/scoreboard", params={"dates": date},
+        params: Dict[str, object] = {"dates": date, "limit": 400}
+        if path in self.GROUPS:
+            params["groups"] = self.GROUPS[path]
+        resp = requests.get(f"{self.BASE}/{path}/scoreboard", params=params,
                             timeout=GAME_ID_TIMEOUT_SEC)
         resp.raise_for_status()
         return resp.json()
 
 
 GAME_ID_TIMEOUT_SEC = 10
+
+
+def _listed(payload: Dict) -> Iterator[Tuple[Dict, Dict, frozenset]]:
+    """(event, competition, folded team names) for each game in one day's schedule."""
+    for event in (payload or {}).get("events") or []:
+        for comp in event.get("competitions") or []:
+            names = set()
+            for side in comp.get("competitors") or []:
+                team = side.get("team") or {}
+                names.add(_fold(team.get("displayName") or ""))
+                names.add(_fold(f"{team.get('location') or ''} {team.get('name') or ''}"))
+            yield event, comp, frozenset(names - {""})
+
+
+def listed_starts(payload: Dict) -> List[Tuple[frozenset, float]]:
+    """(folded team names, start epoch) for the games in one day's schedule
+    that can still be recorded: not over, not called off, and with a set time
+    (an undecided one carries a placeholder the provider marks as not valid)."""
+    out: List[Tuple[frozenset, float]] = []
+    for event, comp, names in _listed(payload):
+        status = (comp.get("status") or event.get("status") or {}).get("type") or {}
+        if comp.get("timeValid") is False or status.get("completed") \
+                or status.get("name") in _CALLED_OFF:
+            continue
+        try:
+            when = datetime.fromisoformat(
+                str(comp.get("date") or event.get("date") or "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if when.tzinfo is not None:
+            out.append((names, when.timestamp()))
+    return out
+
+
+_CALLED_OFF = {"STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_SUSPENDED", "STATUS_FORFEIT"}
 
 
 def find_game_id(payload: Dict, team_a: str, team_b: str) -> Optional[str]:
@@ -312,16 +379,10 @@ def find_game_id(payload: Dict, team_a: str, team_b: str) -> Optional[str]:
     want = {_fold(team_a), _fold(team_b)}
     if len(want) != 2 or "" in want:
         return None
-    for event in (payload or {}).get("events") or []:
-        for comp in event.get("competitions") or []:
-            names = set()
-            for side in comp.get("competitors") or []:
-                team = side.get("team") or {}
-                names.add(_fold(team.get("displayName") or ""))
-                names.add(_fold(f"{team.get('location') or ''} {team.get('name') or ''}"))
-            gid = str(event.get("id") or "")
-            if want <= names and gid.isdigit() and len(gid) >= 5:
-                return gid
+    for event, _comp, names in _listed(payload):
+        gid = str(event.get("id") or "")
+        if want <= names and gid.isdigit() and len(gid) >= 5:
+            return gid
     return None
 
 

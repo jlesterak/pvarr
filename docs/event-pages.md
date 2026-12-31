@@ -229,7 +229,8 @@ whose link points into your local network; such links are left out.
 A game is read from a link's title, from two known team names side by side, or
 from the link's own text ("A vs B"). In that last case the link must also carry
 a start time, or both names must be teams PVArr knows, so an article that says
-"vs" is not taken for a game.
+"vs" is not taken for a game. Short names ("Wisconsin") count when the link
+also names the league and only one team in it is called that.
 
 ### Following a team
 
@@ -242,7 +243,10 @@ or save a page; the first read after a restart waits 10 minutes), the same
 read as clicking a page, and schedules each listed game of a followed team:
 
 - the league must match (a school's football team is not its hockey team),
-  and the page must list a start time within the next 48 hours;
+  and the game must start within the next 48 hours. When the page gives no
+  start time, or does not say which sport two schools are playing, PVArr takes
+  both from ESPN's public schedule. A game that is not on it, is called off, or
+  has no set time yet is left alone;
 - **Start** is 5 minutes before the listed time; a game already under way
   (after a restart, say) starts at once and records the rest. **End** is the
   league's usual length plus **Followed games: keep after** (Settings tab,

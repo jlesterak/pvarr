@@ -350,6 +350,8 @@ def _league_in_url(url: str) -> Optional[Dict]:
     return None
 
 
+_WOMEN_RE = re.compile(r"\bwom[ae]n|\bladies\b", re.I)
+_WOMENS = {lg["id"] for lg in tags.LEAGUES if "women" in lg["name"].lower()}
 _SPORTS = ("football", "basketball", "hockey", "baseball", "soccer")
 
 
@@ -375,10 +377,15 @@ def _event(team_a: str, team_b: str, label: str, ts: Optional[float],
     sport = _sport_word(label, url)
     if sport:
         common = [lg for lg in common if _sport_of(lg) == sport] or common
+    if _WOMEN_RE.search(label + " " + urlsplit(url or "").path):
+        # The same two schools' men may play that day too: never theirs.
+        common = [lg for lg in common if lg in _WOMENS]
+        hint = hint if hint and hint["id"] in _WOMENS else None
+    guessed = False
     if hint and (not common or hint["id"] in common):
         league = hint["id"]
     elif common:
-        league = common[0]
+        league, guessed = common[0], len(common) > 1
     else:
         league = ""
 
@@ -386,7 +393,7 @@ def _event(team_a: str, team_b: str, label: str, ts: Optional[float],
         for lg, name in hits:
             if not league or lg == league:
                 return name
-        return raw
+        return (tags.find_in_league(raw, league) if league and not hits else "") or raw
 
     live, status = _live(chunks)
     hours = duration_hours(league, label, url)
@@ -394,6 +401,8 @@ def _event(team_a: str, team_b: str, label: str, ts: Optional[float],
         "url": url,
         "sport": league or label.strip(),
         "league_known": bool(league),
+        # The page names no league and the teams share several: a first pick.
+        "league_guessed": guessed,
         "team_a": canon(hits_a, team_a),
         "team_b": canon(hits_b, team_b),
         "start_at": ts,
@@ -421,17 +430,19 @@ def _text_game(chunks: List[str], timed: bool) -> Optional[Tuple[Tuple[str, str]
     text ("A vs B") and not in a title attribute, or None.
 
     Any prose can say "vs" ("Cats vs Dogs: which is cheaper"), so the link
-    must also carry a start time, or both names must be known teams.
+    must also carry a start time, or both names must be known teams: full
+    names, or short ones ("Wisconsin") when the link names their league.
     """
     for i, text in enumerate(chunks):
         pair = _split_vs(text) if _NAMES_A_GAME.search(text) else None
         if not pair:
             continue
-        if not timed and not (tags.find_team(pair[0]) and tags.find_team(pair[1])):
-            return None
         # The league can be on either side of the name; a clock can be too.
         rest = chunks[i + 1:] + chunks[:i]
-        return pair, next((c for c in rest if len(c) <= 40 and tags.resolve_league(c)), "")
+        league = next((c for c in rest if len(c) <= 40 and tags.resolve_league(c)), "")
+        if not timed and not all(tags.find_team(t) or tags.find_in_league(t, league) for t in pair):
+            return None
+        return pair, league
     return None
 
 

@@ -4,9 +4,11 @@ PVArr followed teams: schedule a followed team's games without being asked.
 
 Every PASS_SEC the server reads the saved list pages (app/eventlists.py), the
 same pages and the same reader the Events tab uses, and hands the games found
-to `pick`. A game with a followed team, a listed start time and no schedule
-yet becomes an ordinary schedule (app/schedules.py): start LEAD_SEC before the
-listed time, end at the listed end plus the keep-after setting.
+to `pick`. A game with a followed team, a start time and no schedule yet becomes
+an ordinary schedule (app/schedules.py): start LEAD_SEC before the listed time,
+end at the listed end plus the keep-after setting. A page that lists such a
+game without a start time, or without saying which of the teams' leagues it is
+in, has that filled in from the public schedule first (`fill_from_schedule`).
 
 Each game is scheduled once: every followed team in it is claimed near that
 start time until CLAIM_KEEP_SEC after the window ends, so a schedule the
@@ -29,7 +31,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
-from app import tags
+from app import eventinfo, tags
 from app.sessions import config_dir
 
 logger = logging.getLogger("PVArrFollows")
@@ -47,6 +49,8 @@ CLAIM_KEEP_SEC = 24 * 3600.0
 # game (a page moved its time, or two pages disagree), never a second one.
 CLAIM_NEAR_SEC = 12 * 3600.0
 MAX_CLAIMS = 500
+# A page's time and the public schedule's this close are the same game.
+SAME_GAME_SEC = 3600.0
 # Waiting followed schedules at most; the rest of schedules.MAX_LIVE_JOBS stays
 # free for schedules made by hand.
 MAX_FOLLOWED_JOBS = 15
@@ -97,6 +101,74 @@ def window(event: Dict[str, Any], keep_sec: float) -> tuple:
     start_at = float(event["start_at"])
     hours = float(event.get("duration_hours") or 3.0)
     return start_at - LEAD_SEC, start_at + hours * 3600 + keep_sec
+
+
+def _starts(league: str, day: str, boards: Dict[tuple, list], provider) -> list:
+    """tags.listed_starts for one league and day, asked once per `boards`."""
+    key = (league, day)
+    if key not in boards:
+        boards[key] = []        # a failure is not retried in the same pass
+        try:
+            path = (tags.resolve_league(league) or {})["espn"]
+            boards[key] = tags.listed_starts(provider.scoreboard(path, day))
+        except Exception as exc:
+            logger.info("Followed teams: the public %s schedule could not be read (%s).",
+                        league, type(exc).__name__)
+    return boards[key]
+
+
+def _from_schedule(ev: Dict[str, Any], leagues: List[str], now: float,
+                   boards: Dict[tuple, list], provider) -> Optional[Dict[str, Any]]:
+    """`ev` with the league and start of the teams' next game in `leagues`
+    within HORIZON_SEC, or None. A time the page gave must agree with it."""
+    teams = _teams_of(ev)
+    listed = float(ev["start_at"]) if ev.get("start_at") else None
+    # The provider's days are US Eastern; six hours back covers a game under way.
+    days = [time.strftime("%Y%m%d", time.gmtime(now + ahead - 5 * 3600))
+            for ahead in (-6 * 3600, 0, 24 * 3600, HORIZON_SEC)]
+    for league in leagues:
+        hours = eventinfo.duration_hours(league)
+        for day in dict.fromkeys(days):
+            for names, start in _starts(league, day, boards, provider):
+                if len(teams) == 2 and teams <= names and start + hours * 3600 > now \
+                        and (listed is None or abs(start - listed) <= SAME_GAME_SEC):
+                    return dict(ev, sport=league, league_known=True, league_guessed=False,
+                                start_at=start, end_at=start + hours * 3600, duration_hours=hours)
+    return None
+
+
+def fill_from_schedule(events: Iterable[Dict[str, Any]], follows: Iterable[Dict[str, Any]],
+                       now: float, boards: Dict[tuple, list], provider=None) -> List[Dict[str, Any]]:
+    """`events`, with a followed team's game that has no start time, or whose
+    league the reader only guessed, completed from the public schedule.
+
+    A league the page does name is kept: only a guess can change, and only to
+    a league that team is followed in. A game the schedule does not list is
+    returned as it came. Blocking (network), and only when such a game is on
+    the page; `boards` keeps the answers of one pass. An event that does not
+    parse is passed through.
+    """
+    provider = provider or tags.ESPNProvider()
+    wanted: Dict[str, List[str]] = {}
+    for f in follows:
+        wanted.setdefault(tags._fold(f["team"]), []).append(f["league"])
+    out = []
+    for ev in events:
+        try:
+            guessed = bool(ev.get("league_guessed"))
+            leagues = [lg for team in sorted(_teams_of(ev)) for lg in wanted.get(team, [])
+                       if guessed or lg == ev.get("sport")]
+            if leagues and (guessed or not ev.get("start_at")):
+                full = _from_schedule(ev, list(dict.fromkeys(leagues)), now, boards, provider)
+                if full is None and not ev.get("start_at"):
+                    logger.info("Followed teams: %s vs %s is listed without a start time, and the "
+                                "public schedule has no such game in the next 48 hours.",
+                                clean_name(ev["team_a"]), clean_name(ev["team_b"]))
+                ev = full or ev
+        except (KeyError, TypeError, ValueError):
+            pass
+        out.append(ev)
+    return out
 
 
 def pick(events: Iterable[Dict[str, Any]], follows: Iterable[Dict[str, Any]],

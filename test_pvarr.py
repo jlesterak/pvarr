@@ -12,6 +12,7 @@ Run:
 """
 
 import calendar
+import datetime
 import io
 import json
 import logging
@@ -10108,6 +10109,23 @@ class TestEventInfo(unittest.TestCase):
             ("Colorado Avalanche", "Utah Mammoth", "NHL", 1798758000.0)])
         self.assertEqual(evs[1]["url"], "https://events.example/a-2026-12-31/")
 
+    def test_short_school_names_need_the_league_beside_them(self):
+        def games(*rows):
+            page = "".join(f'<a href="/{i}/{path}"><span>{label}</span><span>{text}</span></a>'
+                           for i, (path, label, text) in enumerate(rows))
+            return [(e["sport"], e["team_a"], e["team_b"], e["league_guessed"])
+                    for e in eventinfo.parse(page, "https://events.example/")["events"]]
+        self.assertEqual(games(("a", "NCAAB", "Wisconsin vs Colorado State")),
+                         [("NCAAM", "Wisconsin Badgers", "Colorado State Rams", False)])
+        self.assertEqual(games(("a", "Watch", "Wisconsin vs Colorado State"),   # which sport?
+                               ("b", "NHL", "New York vs Colorado")), [])        # which New York?
+        # Full names without a league: a first pick, and marked as one.
+        [(_, _, _, guessed)] = games(("ncaa/x", "", "Wisconsin Badgers vs Colorado State Rams"))
+        self.assertTrue(guessed)
+        # The women's game of the same schools is never listed as the men's.
+        self.assertEqual(games(("ncaa-women/x", "", "Wisconsin Badgers vs Colorado State Rams")),
+                         [("NCAAW", "Wisconsin Badgers", "Colorado State Rams", False)])
+
     def test_schema_org_event_data_wins(self):
         ev = eventinfo.parse(LD_PAGE, "https://events.example/g")["event"]
         self.assertEqual((ev["team_a"], ev["team_b"], ev["sport"]),
@@ -11247,6 +11265,86 @@ class TestFollows(unittest.TestCase):
             self.assertEqual(follows.keep_after_sec(), 7200)
 
 
+class TestFollowedGameFromPublicSchedule(unittest.TestCase):
+    """2026-12-30: two readable pages listed a followed game, one without any
+    start time and as the wrong sport, one with a time but no time zone."""
+
+    NOW = 1_800_000_000.0
+    TEAMS = [{"league": "NCAAF", "team": "Colorado State Rams"},
+             {"league": "NCAAM", "team": "Colorado State Rams"}]
+
+    def board(self, start, a="Colorado State Rams", b="Wisconsin Badgers", **comp):
+        date = datetime.datetime.fromtimestamp(start, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+        return {"events": [{"id": "401920001", "date": date, "competitions": [dict(
+            {"date": date, "timeValid": True, "competitors": [
+                {"team": {"displayName": n}} for n in (a, b)]}, **comp)]}]}
+
+    def fill(self, event, boards):
+        """`boards`: league path -> payload; anything else has no games."""
+        self.asked = []
+
+        class Provider:
+            def scoreboard(inner, path, day):
+                self.asked.append((path, day))
+                if isinstance(boards.get(path), Exception):
+                    raise boards[path]
+                return boards.get(path) or {"events": []}
+        cache = {}
+        for _ in range(2):      # a second page in the same pass asks nothing new
+            [out] = follows.fill_from_schedule([event], self.TEAMS, self.NOW, cache, Provider())
+        self.assertEqual(len(self.asked), len(set(self.asked)))
+        return out
+
+    def game(self, sport="NCAAM", start=None, guessed=False):
+        return dict(_game("Wisconsin Badgers", "Colorado State Rams", start, sport), league_guessed=guessed)
+
+    MEN, FOOTBALL = "basketball/mens-college-basketball", "football/college-football"
+
+    def test_a_missing_start_time_is_filled_in(self):
+        start = self.NOW + 5 * 3600
+        out = self.fill(self.game(), {self.MEN: self.board(start)})
+        self.assertEqual((out["sport"], out["start_at"]), ("NCAAM", start))
+        [picked] = follows.pick([out], self.TEAMS, [], [], self.NOW, 1800)
+        self.assertEqual(picked["start"], start - follows.LEAD_SEC)
+
+    def test_a_guessed_league_becomes_the_one_that_has_the_game(self):
+        start = self.NOW + 5 * 3600
+        boards = {self.MEN: self.board(start)}
+        self.assertEqual(self.fill(self.game("NCAAF", guessed=True), boards)["sport"], "NCAAM")
+        self.assertEqual(self.fill(self.game("NCAAF", start, guessed=True), boards)["sport"], "NCAAM")
+        # A time the page gave must agree, and a league the page named stays.
+        other_day = self.game("NCAAF", start + 26 * 3600, guessed=True)
+        self.assertEqual(self.fill(other_day, boards), other_day)
+        named = self.game("NCAAF")
+        self.assertEqual(self.fill(named, boards), named)
+
+    def test_no_time_is_invented(self):
+        start = self.NOW + 5 * 3600
+        off = {"status": {"type": {"name": "STATUS_POSTPONED"}}}
+        over = {"status": {"type": {"name": "STATUS_FINAL", "completed": True}}}
+        for name, board in [("other opponent", self.board(start, b="Boise State Broncos")),
+                            ("called off", self.board(start, **off)), ("over", self.board(start, **over)),
+                            ("time not set", self.board(start, timeValid=False)),
+                            ("lookup failed", OSError("timeout"))]:
+            with self.subTest(name):
+                out = self.fill(self.game(), {self.MEN: board})
+                self.assertIsNone(out["start_at"])
+                self.assertEqual(follows.pick([out], self.TEAMS, [], [], self.NOW, 1800), [])
+
+    def test_nothing_is_asked_without_a_reason(self):
+        self.fill(self.game(start=self.NOW + 3600), {})                       # time and league known
+        self.assertEqual(self.asked, [])
+        self.fill(_game("Boston Bruins", "Dallas Stars", None), {})           # nobody follows them
+        self.assertEqual(self.asked, [])
+
+    def test_college_schedules_ask_for_every_game_not_the_ranked_few(self):
+        with patch("requests.get") as get:
+            tags.ESPNProvider().scoreboard(self.MEN, "20261230")
+            self.assertEqual(get.call_args.kwargs["params"]["groups"], 50)
+            tags.ESPNProvider().scoreboard("hockey/nhl", "20261230")
+            self.assertNotIn("groups", get.call_args.kwargs["params"])
+
+
 class TestFollowPass(ScheduleServerTestCase):
     """One pass of the server loop with the page reader stubbed."""
 
@@ -11289,6 +11387,16 @@ class TestFollowPass(ScheduleServerTestCase):
         made, _ = self.run_pass([_game(start=start)])
         self.assertEqual(made, 0)
         self.assertEqual(self.store.all(), [])
+
+    def test_a_listed_game_without_a_time_is_scheduled_from_the_public_schedule(self):
+        start = float(int(time.time() / 60) * 60 + 2 * 3600)
+        date = datetime.datetime.fromtimestamp(start, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+        board = {"events": [{"date": date, "competitions": [{"competitors": [
+            {"team": {"displayName": n}} for n in ("Colorado Avalanche", "Dallas Stars")]}]}]}
+        with patch.object(tags.ESPNProvider, "scoreboard", return_value=board):
+            made, _ = self.run_pass([_game(start=None)])
+        self.assertEqual(made, 1)
+        self.assertAlmostEqual(self.store.all()[0]["start_at"], start - 300)
 
     def test_a_page_that_stays_unreadable_is_reported_once(self):
         # 2026-12-30: every saved page was refused all day; only the log said so.
