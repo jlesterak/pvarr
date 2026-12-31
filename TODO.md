@@ -27,6 +27,10 @@ Everything finished is in the private notes log (phases 1-33, through v0.11.0) a
   Emby tuner fetches unless `/live/*` is exempted or given a token parameter.
 
 ## Followed teams went blind when the list pages were refused (2026-12-30)
+- [COMPLETED] Symptom: a followed team's game was not scheduled and nothing said so. Both saved list pages began refusing
+  the FlareSolverr read that day (every earlier day's reads had worked), and only the log and the panel's "Last check"
+  line showed it. Now a page that fails two reads in a row sends one notification.
+  `test_a_page_that_stays_unreadable_is_reported_once`.
 - [COMPLETED] A second list page that needs no FlareSolverr could not stand in: it named its games in the link text and
   put start times in `data-ts`, and the reader looked only at link titles. It reads both now; against the saved page, 94
   games where there were none. `test_listing_page_that_names_games_in_the_link_text`.

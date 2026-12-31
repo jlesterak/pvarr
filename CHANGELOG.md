@@ -4,6 +4,9 @@ All notable changes to PVArr are listed here, in [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+### Added
+- One notification when a saved list page cannot be read two times in a row, since followed games listed only there are not scheduled.
+
 ### Fixed
 - A listing page that names its games in the link text ("A vs B"), or gives start times in `data-ts`, now lists them; it used to answer "No teams or games found".
 

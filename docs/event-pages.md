@@ -263,6 +263,12 @@ something sends one notification listing the games. At most 15 followed
 schedules wait at once, leaving the rest of the 20 for yours; a game that
 does not fit is tried again on a later read.
 
+A saved page that cannot be read two times in a row sends one notification
+naming the page (then none until it has been read again, or PVArr restarts):
+games listed only there are not scheduled meanwhile. Saving a second page that
+lists the same leagues covers for the first. The panel's **Last check** line
+also counts unreadable pages.
+
 Reading pages costs what clicking them costs: a plain page is a second or two,
 one behind a FlareSolverr check up to a few minutes, and while a page is read a
 **Find** or another page check waits (it says why). So the reads stay out of

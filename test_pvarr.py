@@ -11287,6 +11287,23 @@ class TestFollowPass(ScheduleServerTestCase):
         self.assertEqual(made, 0)
         self.assertEqual(self.store.all(), [])
 
+    def test_a_page_that_stays_unreadable_is_reported_once(self):
+        # 2026-12-30: every saved page was refused all day; only the log said so.
+        import asyncio
+        refused = MagicMock(return_value={"ok": False, "message": "refused"})
+        with patch.object(self.server, "_follow_misses", {}), \
+             patch.object(self.server.aggregator, "read_event", refused):
+            asyncio.run(self.server._follow_pass())
+            self.notifier.send.assert_not_called()      # one miss can be the network
+            for _ in range(3):
+                asyncio.run(self.server._follow_pass())
+            self.notifier.send.assert_called_once()
+            self.assertIn("NHL", self.notifier.send.call_args.args[1])
+            self.run_pass([])                           # reads again: counted afresh
+            for _ in range(2):
+                asyncio.run(self.server._follow_pass())
+        self.assertEqual(self.notifier.send.call_count, 2)
+
     def test_a_pass_never_queues_behind_an_event_page_check(self):
         start = time.time() + 2 * 3600
         soon = schedules.new_job(start_at=time.time() + 120, end_time=time.time() + 3600,

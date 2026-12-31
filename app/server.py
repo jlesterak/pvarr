@@ -1846,6 +1846,8 @@ FOLLOW_RECHECK_SEC = 5 * 60.0
 FOLLOW_FIRST_PASS_SEC = 10 * 60.0
 _follow_next = 0                       # index of the page the next pass starts at
 _follow_unreadable: Dict[str, str] = {}   # page id -> last reason, logged on change
+_follow_misses: Dict[str, int] = {}       # page id -> failed reads in a row
+FOLLOW_MISSES_NOTIFY = 2                  # one miss is often just the network
 
 
 def _wake_follows() -> None:
@@ -1916,6 +1918,7 @@ async def _follow_pass() -> Optional[int]:
         return None
     began = time.monotonic()
     made: List[Dict[str, Any]] = []
+    blind: List[str] = []                 # pages that just reached the notify count
     read = skipped = unread = 0
     first = _follow_next % len(pages)
     for page in pages[first:] + pages[:first]:
@@ -1943,8 +1946,12 @@ async def _follow_pass() -> Optional[int]:
                 logger.info("Followed teams: could not read list page '%s': %s",
                             page.get("name"), reason)
             _follow_unreadable[page["id"]] = reason
+            _follow_misses[page["id"]] = _follow_misses.get(page["id"], 0) + 1
+            if _follow_misses[page["id"]] == FOLLOW_MISSES_NOTIFY:   # once, until it reads again
+                blind.append(str(page.get("name") or page["url"]))
             continue
         _follow_unreadable.pop(page["id"], None)
+        _follow_misses.pop(page["id"], None)
         if cleanup.shutting_down.is_set():
             break
         now = time.time()
@@ -1976,6 +1983,10 @@ async def _follow_pass() -> Optional[int]:
         lines = [f"{_schedule_label(j)}: starts "
                  f"{time.strftime('%a %H:%M', time.localtime(float(j['start_at'])))}" for j in made]
         await _notify("PVArr — Followed teams scheduled", "\n".join(lines))
+    if blind:
+        await _notify("PVArr — Cannot read a followed-teams page",
+                      f"{', '.join(blind)}: {FOLLOW_MISSES_NOTIFY} reads in a row failed. Games listed "
+                      "only there will not be scheduled until it can be read again.")
     return len(made)
 
 
