@@ -354,7 +354,7 @@ _WOMENS = {lg["id"] for lg in tags.LEAGUES if "women" in lg["name"].lower()}
 
 
 def _says_women(label: str, url: str) -> bool:
-    """A word of the label or the link's path or query says women, or names
+    """A word of the text or the link's path or query says women, or names
     one of their leagues ("ncaa-women", "ncaaw", "x-wbb")."""
     try:
         parts = urlsplit(url or "")
@@ -379,8 +379,9 @@ def _sport_of(league_id: str) -> str:
 
 
 def _event(team_a: str, team_b: str, label: str, ts: Optional[float],
-           chunks: List[str], url: str) -> Dict[str, Any]:
-    """Canonical teams and league from the snapshot; page text otherwise."""
+           chunks: List[str], url: str, link_text: str = "") -> Dict[str, Any]:
+    """Canonical teams and league from the snapshot; page text otherwise.
+    `link_text`: all a listing link says, read only for whose game it is."""
     hits_a, hits_b = tags.find_team(team_a), tags.find_team(team_b)
     in_b = {lg for lg, _ in hits_b}
     common = [lg for lg, _ in hits_a if lg in in_b]
@@ -390,7 +391,7 @@ def _event(team_a: str, team_b: str, label: str, ts: Optional[float],
     sport = _sport_word(label, url)
     if sport:
         common = [lg for lg in common if _sport_of(lg) == sport] or common
-    if _says_women(label, url):
+    if _says_women(f"{label} {link_text}", url):
         # The same two schools' men may play that day too: never theirs, even
         # when the label ("NCAAB") is the men's.
         common = [lg for lg in common if lg in _WOMENS]
@@ -535,7 +536,8 @@ def parse(html: str, page_url: str) -> Dict[str, Any]:
                 continue
             pair, label = named
         seen.add(url.rstrip("/"))
-        ev = _event(pair[0], pair[1], label, link.get("ts"), chunks, url)
+        ev = _event(pair[0], pair[1], label, link.get("ts"), chunks, url,
+                    link_text=" ".join([link["title"], *chunks]))
         events.append(ev)
         if len(events) >= MAX_EVENTS:
             break

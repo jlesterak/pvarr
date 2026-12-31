@@ -11,7 +11,7 @@ All notable changes to PVArr are listed here, in [Keep a Changelog](https://keep
 ### Fixed
 - A listing page that names its games in the link text ("A vs B"), or gives start times in `data-ts`, now lists them; it used to answer "No teams or games found". Short school names count when the link names the league.
 - College games are looked up in the full Division I and FBS schedule. Only the ranked and featured games were read before, so most college games never got the game id that picks the right stream.
-- A college game whose link or label says it is the women's is no longer listed as the men's game of the same schools.
+- A listed college game whose link (address, title or text) says women's is no longer listed as the men's game of the same schools.
 
 ## [0.24.2] - 2026-12-18
 

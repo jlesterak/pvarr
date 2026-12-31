@@ -10132,6 +10132,21 @@ class TestEventInfo(unittest.TestCase):
                     self.assertEqual(games((path, label, text)),
                                      [("NCAAW", "Wisconsin Badgers", "Colorado State Rams", False)])
 
+    def test_a_link_that_says_women_anywhere_is_never_the_mens_game(self):
+        full, short = "Wisconsin Badgers vs Colorado State Rams", "Wisconsin vs Colorado State"
+        for names in (full, short):
+            for link in (f'<a href="/ncaab/g"><b>Women</b><i>{names}</i><b>NCAAB</b></a>',
+                         f'<a href="/ncaab/g"><b>NCAAB</b><b>Women\'s</b><i>{names}</i></a>',
+                         f'<a href="/ncaab/g"><b>NCAAB</b><i>{names} (Women)</i></a>',
+                         f'<a href="/ncaab/g" title="Women: {names}"><b>NCAAB</b><i>{names}</i></a>',
+                         f'<a href="/ncaab/g"><b>NCAAW</b><i>{names}</i></a>'):
+                with self.subTest(link=link):
+                    leagues = [e["sport"] for e in eventinfo.parse(link, "https://events.example/")["events"]]
+                    self.assertTrue(set(leagues) <= {"NCAAW"}, leagues)
+        men = f'<a href="/ncaab/g"><b>NCAAB</b><i>{short}</i></a>'
+        [ev] = eventinfo.parse(f"<h2>Women</h2>{men}", "https://events.example/")["events"]
+        self.assertEqual(ev["sport"], "NCAAM")      # only what the link itself says
+
     def test_schema_org_event_data_wins(self):
         ev = eventinfo.parse(LD_PAGE, "https://events.example/g")["event"]
         self.assertEqual((ev["team_a"], ev["team_b"], ev["sport"]),
