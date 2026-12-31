@@ -27,7 +27,7 @@ from collections import deque
 from datetime import datetime
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, unquote
 
 from app import tags
 
@@ -360,8 +360,8 @@ def _says_women(label: str, url: str) -> bool:
         parts = urlsplit(url or "")
     except ValueError:
         return False
-    words = re.split(r"[^a-z0-9]+", f"{label} {parts.path} {parts.query}".lower())
-    return any(w.startswith(("women", "woman")) or w == "ladies"
+    words = re.split(r"[^a-z0-9]+", unquote(f"{label} {parts.path} {parts.query}").lower())
+    return any("women" in w or w in ("woman", "womans", "ladies")
                or (tags.resolve_league(w) or {}).get("id") in _WOMENS for w in words if w)
 
 
@@ -394,7 +394,9 @@ def _event(team_a: str, team_b: str, label: str, ts: Optional[float],
         # The same two schools' men may play that day too: never theirs, even
         # when the label ("NCAAB") is the men's.
         common = [lg for lg in common if lg in _WOMENS]
-        hint = next((h for h in (hint, _league_in_url(url)) if h and h["id"] in _WOMENS), None)
+        college = hint and hint["id"] == "NCAAM"
+        hint = next((h for h in (hint, _league_in_url(url)) if h and h["id"] in _WOMENS),
+                    tags.resolve_league("NCAAW") if college else None)
     guessed = False
     if hint and (not common or hint["id"] in common):
         league = hint["id"]

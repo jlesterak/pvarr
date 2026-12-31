@@ -10123,10 +10123,13 @@ class TestEventInfo(unittest.TestCase):
         [(_, _, _, guessed)] = games(("ncaa/x", "", "Wisconsin Badgers vs Colorado State Rams"))
         self.assertTrue(guessed)
         # The women's game of the same schools is never listed as the men's.
-        for path in ("ncaa-women/x", "ncaa_women/x", "ncaaw/x", "x-wbb", "x?c=women"):
-            for label in ("", "NCAAB"):
-                with self.subTest(path=path, label=label):
-                    self.assertEqual(games((path, label, "Wisconsin Badgers vs Colorado State Rams")),
+        for path in ("ncaa-women/x", "ncaa_women/x", "ncaaw/x", "x-wbb", "x?c=women",
+                     "ncaa%20women/x", "ncaawomen/x"):
+            for label, text in (("", "Wisconsin Badgers vs Colorado State Rams"),
+                                ("NCAAB", "Wisconsin Badgers vs Colorado State Rams"),
+                                ("NCAAB", "Wisconsin vs Colorado State")):
+                with self.subTest(path=path, label=label, text=text):
+                    self.assertEqual(games((path, label, text)),
                                      [("NCAAW", "Wisconsin Badgers", "Colorado State Rams", False)])
 
     def test_schema_org_event_data_wins(self):
