@@ -245,8 +245,9 @@ read as clicking a page, and schedules each listed game of a followed team:
 - the league must match (a school's football team is not its hockey team),
   and the game must start within the next 48 hours. When the page gives no
   start time, or does not say which sport two schools are playing, PVArr takes
-  both from ESPN's public schedule. A game that is not on it, is called off, or
-  has no set time yet is left alone;
+  both from ESPN's public schedule. A game without a start time on the page is
+  left alone when that schedule does not have it, has it called off, or has no
+  set time for it yet;
 - **Start** is 5 minutes before the listed time; a game already under way
   (after a restart, say) starts at once and records the rest. **End** is the
   league's usual length plus **Followed games: keep after** (Settings tab,

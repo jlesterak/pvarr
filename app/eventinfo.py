@@ -350,8 +350,21 @@ def _league_in_url(url: str) -> Optional[Dict]:
     return None
 
 
-_WOMEN_RE = re.compile(r"\bwom[ae]n|\bladies\b", re.I)
 _WOMENS = {lg["id"] for lg in tags.LEAGUES if "women" in lg["name"].lower()}
+
+
+def _says_women(label: str, url: str) -> bool:
+    """A word of the label or the link's path or query says women, or names
+    one of their leagues ("ncaa-women", "ncaaw", "x-wbb")."""
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return False
+    words = re.split(r"[^a-z0-9]+", f"{label} {parts.path} {parts.query}".lower())
+    return any(w.startswith(("women", "woman")) or w == "ladies"
+               or (tags.resolve_league(w) or {}).get("id") in _WOMENS for w in words if w)
+
+
 _SPORTS = ("football", "basketball", "hockey", "baseball", "soccer")
 
 
@@ -377,10 +390,11 @@ def _event(team_a: str, team_b: str, label: str, ts: Optional[float],
     sport = _sport_word(label, url)
     if sport:
         common = [lg for lg in common if _sport_of(lg) == sport] or common
-    if _WOMEN_RE.search(label + " " + urlsplit(url or "").path):
-        # The same two schools' men may play that day too: never theirs.
+    if _says_women(label, url):
+        # The same two schools' men may play that day too: never theirs, even
+        # when the label ("NCAAB") is the men's.
         common = [lg for lg in common if lg in _WOMENS]
-        hint = hint if hint and hint["id"] in _WOMENS else None
+        hint = next((h for h in (hint, _league_in_url(url)) if h and h["id"] in _WOMENS), None)
     guessed = False
     if hint and (not common or hint["id"] in common):
         league = hint["id"]

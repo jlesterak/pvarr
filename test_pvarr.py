@@ -10123,8 +10123,11 @@ class TestEventInfo(unittest.TestCase):
         [(_, _, _, guessed)] = games(("ncaa/x", "", "Wisconsin Badgers vs Colorado State Rams"))
         self.assertTrue(guessed)
         # The women's game of the same schools is never listed as the men's.
-        self.assertEqual(games(("ncaa-women/x", "", "Wisconsin Badgers vs Colorado State Rams")),
-                         [("NCAAW", "Wisconsin Badgers", "Colorado State Rams", False)])
+        for path in ("ncaa-women/x", "ncaa_women/x", "ncaaw/x", "x-wbb", "x?c=women"):
+            for label in ("", "NCAAB"):
+                with self.subTest(path=path, label=label):
+                    self.assertEqual(games((path, label, "Wisconsin Badgers vs Colorado State Rams")),
+                                     [("NCAAW", "Wisconsin Badgers", "Colorado State Rams", False)])
 
     def test_schema_org_event_data_wins(self):
         ev = eventinfo.parse(LD_PAGE, "https://events.example/g")["event"]
@@ -11317,6 +11320,14 @@ class TestFollowedGameFromPublicSchedule(unittest.TestCase):
         self.assertEqual(self.fill(other_day, boards), other_day)
         named = self.game("NCAAF")
         self.assertEqual(self.fill(named, boards), named)
+
+    def test_a_team_followed_in_two_sports_gets_its_next_game(self):
+        soon, later = self.NOW + 3 * 3600, self.NOW + 40 * 3600
+        out = self.fill(self.game("NCAAF", guessed=True),
+                        {self.FOOTBALL: self.board(later), self.MEN: self.board(soon)})
+        self.assertEqual((out["sport"], out["start_at"]), ("NCAAM", soon))
+        too_far = self.fill(self.game(), {self.MEN: self.board(self.NOW + 60 * 3600)})
+        self.assertIsNone(too_far["start_at"])
 
     def test_no_time_is_invented(self):
         start = self.NOW + 5 * 3600

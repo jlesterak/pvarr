@@ -126,15 +126,23 @@ def _from_schedule(ev: Dict[str, Any], leagues: List[str], now: float,
     # The provider's days are US Eastern; six hours back covers a game under way.
     days = [time.strftime("%Y%m%d", time.gmtime(now + ahead - 5 * 3600))
             for ahead in (-6 * 3600, 0, 24 * 3600, HORIZON_SEC)]
+    found = []
     for league in leagues:
         hours = eventinfo.duration_hours(league)
         for day in dict.fromkeys(days):
-            for names, start in _starts(league, day, boards, provider):
-                if len(teams) == 2 and teams <= names and start + hours * 3600 > now \
-                        and (listed is None or abs(start - listed) <= SAME_GAME_SEC):
-                    return dict(ev, sport=league, league_known=True, league_guessed=False,
-                                start_at=start, end_at=start + hours * 3600, duration_hours=hours)
-    return None
+            fits = [start for names, start in _starts(league, day, boards, provider)
+                    if len(teams) == 2 and teams <= names
+                    and now < start + hours * 3600 and start <= now + HORIZON_SEC
+                    and (listed is None or abs(start - listed) <= SAME_GAME_SEC)]
+            if fits:
+                found.append((min(fits), league, hours))
+                break       # days ascend: this league's next game
+    if not found:
+        return None
+    # Followed in two sports, two games coming: the page lists the next one.
+    start, league, hours = min(found)
+    return dict(ev, sport=league, league_known=True, league_guessed=False,
+                start_at=start, end_at=start + hours * 3600, duration_hours=hours)
 
 
 def fill_from_schedule(events: Iterable[Dict[str, Any]], follows: Iterable[Dict[str, Any]],
