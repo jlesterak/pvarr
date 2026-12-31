@@ -2133,7 +2133,10 @@ class TestFreezeFailover(FailoverLoopTestCase):
             return queue.pop(0) if queue else _FakeProc([], returncode=1)
 
         try:
-            with patch("app.recorder.subprocess.Popen", side_effect=fake_popen):
+            # The FFmpeg version check runs once per process, through Popen too:
+            # stubbed, or these tests pass only after another one has run it.
+            with patch("app.recorder.hls_extension_flags", return_value=[]), \
+                 patch("app.recorder.subprocess.Popen", side_effect=fake_popen):
                 rec._recording_loop()
         finally:
             for proc in procs:
